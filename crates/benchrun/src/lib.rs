@@ -18,7 +18,8 @@ pub fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The model's first shard (as every runner and the server default to it).
+/// The model's first shard that runners, tests and gates default to: the original GSQ-RCO file, so results
+/// stay comparable with the history (the server and CLI default to the abliterated copy; 2026-12-09).
 pub fn default_model() -> PathBuf {
     match std::env::var_os("AMD_ENGINE_MODEL") {
         Some(p) => PathBuf::from(p),

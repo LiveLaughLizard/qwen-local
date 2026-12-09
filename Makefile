@@ -12,7 +12,8 @@ PORT  ?= 8090
 HOST  ?= 127.0.0.1
 MODEL ?=
 SERVER := target/release/amd-engine-server
-# the model path, when given (the server defaults to ~/models/qwen4-gsq/…IQ3_XXS-00001-of-00002.gguf)
+# the model path, when given (the server defaults to ~/models/qwen4-gsq/…IQ3_XXS-abliterated-00001-of-00002.gguf;
+# the original is …GSQ-RCO-IQ3_XXS-00001-of-00002.gguf in the same folder)
 RUN_ENV := $(if $(MODEL),AMD_ENGINE_MODEL=$(MODEL),)
 
 .PHONY: help build serve serve-128k serve-256k serve-512k check-env

@@ -23,8 +23,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-// the GSQ-RCO IQ3_XXS file (TODO V; the UD-IQ4_XS file through AMD_ENGINE_MODEL)
-const DEFAULT_MODEL: &str = "models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf";
+// the abliterated GSQ-RCO IQ3_XXS file (SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF; shard 2 is a
+// symlink to the original GSQ-RCO shard 2, which it leaves unchanged). The original GSQ-RCO file and the
+// UD-IQ4_XS file through AMD_ENGINE_MODEL (TODO V).
+const DEFAULT_MODEL: &str = "models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf";
 
 fn die(msg: String) -> ! {
     eprintln!("amd-engine-server: {msg}");
