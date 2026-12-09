@@ -1,11 +1,15 @@
 //! Dequantisation of the ggml block formats present in the model:
-//! F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_XS, IQ4_NL.
+//! F32, F16, BF16, Q8_0, Q4_K, Q5_K, Q6_K, IQ4_XS, IQ4_NL, and the grid formats in [`iq`]
+//! (IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S).
 //!
 //! Every function mirrors the scalar reference in llama.cpp `ggml/src/ggml-quants.c`
 //! (`dequantize_row_*`), operation for operation, so results are bit-identical
 //! (verified against `ggml_get_type_traits(t)->to_float` in `tests/vs_ggml.rs`).
 
 use gguf::GgmlType;
+
+pub mod iq;
+pub mod iq_grids;
 
 pub const QK_K: usize = 256;
 
@@ -209,6 +213,12 @@ pub fn dequantize(ty: GgmlType, b: &[u8], y: &mut [f32]) {
         GgmlType::Q6_K => deq_q6_k(b, y),
         GgmlType::IQ4_NL => deq_iq4_nl(b, y),
         GgmlType::IQ4_XS => deq_iq4_xs(b, y),
+        GgmlType::IQ1_M => iq::deq_iq1_m(b, y),
+        GgmlType::IQ2_XXS => iq::deq_iq2_xxs(b, y),
+        GgmlType::IQ2_XS => iq::deq_iq2_xs(b, y),
+        GgmlType::IQ2_S => iq::deq_iq2_s(b, y),
+        GgmlType::IQ3_XXS => iq::deq_iq3_xxs(b, y),
+        GgmlType::IQ3_S => iq::deq_iq3_s(b, y),
         t => panic!("dequantize: type {t} is not used by this model"),
     }
 }

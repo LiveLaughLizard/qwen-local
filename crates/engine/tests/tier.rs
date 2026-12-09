@@ -18,7 +18,6 @@ use engine::sample::SampleParams;
 use engine::weights::load;
 use gpu::Gpu;
 use std::hash::{Hash, Hasher};
-use std::path::Path;
 
 const CTX: u32 = 65536;
 
@@ -183,11 +182,16 @@ fn scenario(dec: &mut Decoder, w: &model::Weights, ids: &[u32]) -> Vec<(String, 
 #[test]
 #[ignore = "needs the GPU"]
 fn tier_equals_plain() {
-    let mp = Path::new(env!("HOME")).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let mp = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    );
     let w = model::Weights::open(&mp).unwrap();
     let tok = tokenizer::Tokenizer::from_gguf(&w.model).unwrap();
-    let text =
-        std::fs::read_to_string(Path::new(env!("HOME")).join("Tiel/prompts/long.txt")).unwrap();
+    let text = std::fs::read_to_string(benchrun::long_prompt()).unwrap();
     let ids: Vec<u32> = tok.encode(&text, true);
     assert!(ids.len() >= 14000, "prompt too short: {}", ids.len());
     let g = Gpu::new().unwrap();
@@ -245,11 +249,16 @@ fn tier_equals_plain() {
 #[ignore = "needs the GPU"]
 fn shallow_equals_ring() {
     const CTX: u32 = 262144;
-    let mp = Path::new(env!("HOME")).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let mp = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    );
     let w = model::Weights::open(&mp).unwrap();
     let tok = tokenizer::Tokenizer::from_gguf(&w.model).unwrap();
-    let text =
-        std::fs::read_to_string(Path::new(env!("HOME")).join("Tiel/prompts/long.txt")).unwrap();
+    let text = std::fs::read_to_string(benchrun::long_prompt()).unwrap();
     let ids: Vec<u32> = tok.encode(&text, true);
     let g = Gpu::new().unwrap();
     let (dw, _) = load(&g, &w.model, 1 << 30).unwrap();

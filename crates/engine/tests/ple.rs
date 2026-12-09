@@ -8,7 +8,6 @@ use engine::ple::{PleKernels, PleScratch, PleW, WIN_BYTES};
 use engine::weights::load;
 use gpu::{Gpu, Heap, Staging};
 use reference::{Logits, Opts, Reference, State, Trace};
-use std::path::Path;
 
 const TOL: f64 = 2e-6;
 
@@ -32,7 +31,13 @@ fn bytes(v: &[f32]) -> Vec<u8> {
 #[test]
 #[ignore = "needs the GPU"]
 fn embed_and_ple_vs_reference() {
-    let mp = Path::new(env!("HOME")).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let mp = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    );
     let w = model::Weights::open(&mp).unwrap();
     let tok = tokenizer::Tokenizer::from_gguf(&w.model).unwrap();
     // an EOS inside resets the n-gram window; 14+ tokens exercise every conv tap
@@ -57,8 +62,8 @@ fn embed_and_ple_vs_reference() {
     let g = Gpu::new().unwrap();
     let (dw, _) = load(&g, &w.model, 1 << 30).unwrap();
     let mv = MatVec::new(&g).unwrap();
-    let pk = PleKernels::new(&g).unwrap();
     let pw = PleW::from_weights(&dw);
+    let pk = PleKernels::new(&g, &pw).unwrap();
     let mut st = Staging::new(&g, 1 << 20).unwrap();
     let mut ar = g.arena(Heap::Bar, 1 << 20).unwrap();
     let step = ar.alloc(256).unwrap().addr;

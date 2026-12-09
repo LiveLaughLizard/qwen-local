@@ -21,7 +21,6 @@ use engine::matvec::Shapes;
 use engine::sample::SampleParams;
 use engine::weights::load;
 use gpu::Gpu;
-use std::path::Path;
 
 const CTX: u32 = 65536;
 const FAMILIES: [&str; 8] = [
@@ -50,11 +49,16 @@ fn mid(mut v: Vec<f64>) -> (f64, f64) {
 fn window_own() {
     let reps = env("OWN_REPS", 64);
     let tokens = env("OWN_TOKENS", 6000);
-    let mp = Path::new(env!("HOME")).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let mp = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    );
     let w = model::Weights::open(&mp).unwrap();
     let tok = tokenizer::Tokenizer::from_gguf(&w.model).unwrap();
-    let text =
-        std::fs::read_to_string(Path::new(env!("HOME")).join("Tiel/prompts/long.txt")).unwrap();
+    let text = std::fs::read_to_string(benchrun::long_prompt()).unwrap();
     let ids: Vec<u32> = tok
         .encode(&text, true)
         .into_iter()

@@ -59,6 +59,8 @@ impl<'g> Decoder<'g> {
                 HOST_KEEP,
             )?;
         }
+        let plew = PleW::from_weights(w);
+        let emb_form = [plew.emb_bf16 as u32];
         let k = Kernels {
             mv: MatVec::new(gpu)?,
             hc: Hc::new(gpu)?,
@@ -67,8 +69,8 @@ impl<'g> Decoder<'g> {
             moe: MoeKernels::new(gpu)?,
             attn,
             smp: Sampler::new(gpu)?,
-            ple: PleKernels::new(gpu)?,
-            mtp_in: gpu.kernel("mtp_in", kernels::MTP_IN, 32, &[])?,
+            ple: PleKernels::new(gpu, &plew)?,
+            mtp_in: gpu.kernel("mtp_in", kernels::MTP_IN, 32, &emb_form)?,
             gather: gpu.kernel("gather_rows", kernels::GATHER_ROWS, 32, &[])?,
         };
         let step = gpu.buffer(Heap::Bar, STEP_BYTES)?;

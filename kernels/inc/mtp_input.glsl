@@ -28,3 +28,11 @@ float q5k(uint64_t row, uint i) {
     precise float y = d1 * float(q) - m1;
     return y;
 }
+// 1: token_embd is BF16 (4096 B per row; the GSQ-RCO file, TODO V7), 0: Q5_K (1408 B per row)
+layout(constant_id = 0) const uint EMB_BF16 = 0;
+uint64_t emb_row(uint64_t emb, uint tok) { return emb + uint64_t(tok) * (EMB_BF16 != 0u ? 4096ul : 1408ul); }
+float emb_at(uint64_t row, uint i) {
+    if (EMB_BF16 == 0u) return q5k(row, i);
+    U8Buf b = U8Buf(row + uint64_t(2u * i));
+    return uintBitsToFloat((uint(b.v[0]) | (uint(b.v[1]) << 8)) << 16);
+}

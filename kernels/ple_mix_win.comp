@@ -21,6 +21,12 @@ layout(push_constant, scalar) uniform P {
     float eps;
     uint cols;
 } p;
+// 1: the conv weights are BF16 (the GSQ-RCO file, TODO V7), 0: F16
+layout(constant_id = 0) const uint CONV_BF16 = 0;
+float cwv(uint i) {
+    if (CONV_BF16 == 0u) return float(p.cw.v[i]);
+    return uintBitsToFloat(uint(float16BitsToUint16(p.cw.v[i])) << 16);
+}
 shared float part[8];
 float wg_sum(float v) {
     v = subgroupAdd(v);
@@ -78,8 +84,8 @@ void main() {
             }
         }
         for (uint col = 0u; col < p.cols; col++) {
-            precise float y = float(p.cw.v[4u * c]) * s[col] + float(p.cw.v[4u * c + 1u]) * s[col + 3u]
-                    + float(p.cw.v[4u * c + 2u]) * s[col + 6u] + float(p.cw.v[4u * c + 3u]) * s[col + 9u];
+            precise float y = cwv(4u * c) * s[col] + cwv(4u * c + 1u) * s[col + 3u]
+                    + cwv(4u * c + 2u) * s[col + 6u] + cwv(4u * c + 3u) * s[col + 9u];
             precise float conv = y / (1.0 + exp(-y));
             p.res.v[8192u * col + c] += vs[col][j] + conv;
         }

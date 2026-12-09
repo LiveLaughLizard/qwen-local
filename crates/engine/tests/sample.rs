@@ -14,7 +14,6 @@ use engine::sample::{
 use engine::weights::load;
 use gpu::{Gpu, Heap, Staging};
 use reference::{Logits, Opts, Reference, State, Trace};
-use std::path::Path;
 
 const TOL: f64 = 2e-6;
 /// Max |p_gpu − p_ref| per candidate (GPU exp is not correctly rounded).
@@ -59,7 +58,13 @@ struct Tally {
 #[test]
 #[ignore = "needs the GPU"]
 fn head_and_sampler() {
-    let mp = Path::new(env!("HOME")).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let mp = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    );
     let w = model::Weights::open(&mp).unwrap();
     let tok = tokenizer::Tokenizer::from_gguf(&w.model).unwrap();
     let ids = tok.encode(

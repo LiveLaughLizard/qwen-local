@@ -61,7 +61,7 @@ impl fmt::Display for Error {
         match self {
             Error::Vk { call, result } => write!(f, "{call} failed: {result:?}"),
             Error::Loader(e) => write!(f, "cannot load the Vulkan loader: {e}"),
-            Error::NoDevice => write!(f, "no AMD Radeon RX 7900 XTX found"),
+            Error::NoDevice => write!(f, "no AMD Radeon RX 7900 XT / XTX found"),
             Error::NoComputeQueue => write!(f, "no compute-only queue family"),
             Error::NoMemoryType(h) => write!(f, "no memory type for heap {h:?}"),
             Error::OutOfBudget { heap, need, free } => write!(
@@ -223,7 +223,8 @@ impl Gpu {
                     let pr = instance.get_physical_device_properties(p);
                     CStr::from_ptr(pr.device_name.as_ptr())
                         .to_string_lossy()
-                        .contains("7900 XTX")
+                        // the RX 7900 XTX (24 GiB) or the RX 7900 XT (20 GiB, TODO V5): both Navi 31
+                        .contains("7900 XT")
                 })
                 .ok_or(Error::NoDevice)?;
             let props = instance.get_physical_device_properties(pdev);

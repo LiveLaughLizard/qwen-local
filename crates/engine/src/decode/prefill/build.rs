@@ -132,7 +132,8 @@ impl Prefill {
     }
 
     /// `hot`: the ring of a tiered K/V cache ([`AttnCache::spec_hot`]), 0 otherwise.
-    pub(in crate::decode) fn new(gpu: &Gpu, ctx: u32, hot: u32) -> Result<Prefill> {
+    /// `ple`: the weight forms of the embedding (`pf_mtp_in`) and the PLE conv (`pf_ple_conv`).
+    pub(in crate::decode) fn new(gpu: &Gpu, ctx: u32, hot: u32, ple: &PleW) -> Result<Prefill> {
         let (mut a, plan) = Self::plan(ctx, pf_max());
         let bytes = plan.bytes();
         let (t, split) = (pf_max() as u64, split());
@@ -181,9 +182,14 @@ impl Prefill {
             conv: k("pf_gdn_conv", kernels::PF_GDN_CONV)?,
             delta: k("pf_gdn_delta", kernels::PF_GDN_DELTA)?,
             ple_mix: k("pf_ple_mix", kernels::PF_PLE_MIX)?,
-            ple_conv: k("pf_ple_conv", kernels::PF_PLE_CONV)?,
+            ple_conv: gpu.kernel(
+                "pf_ple_conv",
+                kernels::PF_PLE_CONV,
+                32,
+                &[ple.conv_bf16 as u32],
+            )?,
             mtp_in_batch: mtp_batch()
-                .then(|| k("pf_mtp_in", kernels::PF_MTP_IN))
+                .then(|| gpu.kernel("pf_mtp_in", kernels::PF_MTP_IN, 32, &[ple.emb_bf16 as u32]))
                 .transpose()?,
             sort: k("pf_moe_sort", kernels::PF_MOE_SORT)?,
             gather: k("pf_moe_gather", kernels::PF_MOE_GATHER)?,
@@ -205,6 +211,31 @@ impl Prefill {
                 (
                     GgmlType::Q5_K,
                     gpu.kernel("gemm_exp_q5_k", kernels::GEMM_EXP_Q5_K, 32, &[expert])?,
+                ),
+                // the grid formats of the GSQ-RCO file (TODO V6)
+                (
+                    GgmlType::IQ1_M,
+                    gpu.kernel("gemm_exp_iq1_m", kernels::GEMM_EXP_IQ1_M, 32, &[expert])?,
+                ),
+                (
+                    GgmlType::IQ2_XXS,
+                    gpu.kernel("gemm_exp_iq2_xxs", kernels::GEMM_EXP_IQ2_XXS, 32, &[expert])?,
+                ),
+                (
+                    GgmlType::IQ2_XS,
+                    gpu.kernel("gemm_exp_iq2_xs", kernels::GEMM_EXP_IQ2_XS, 32, &[expert])?,
+                ),
+                (
+                    GgmlType::IQ2_S,
+                    gpu.kernel("gemm_exp_iq2_s", kernels::GEMM_EXP_IQ2_S, 32, &[expert])?,
+                ),
+                (
+                    GgmlType::IQ3_XXS,
+                    gpu.kernel("gemm_exp_iq3_xxs", kernels::GEMM_EXP_IQ3_XXS, 32, &[expert])?,
+                ),
+                (
+                    GgmlType::IQ3_S,
+                    gpu.kernel("gemm_exp_iq3_s", kernels::GEMM_EXP_IQ3_S, 32, &[expert])?,
                 ),
             ],
             exp_int: (split && !std::env::var("PF_INT2").is_ok_and(|v| v == "0"))

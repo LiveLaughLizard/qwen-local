@@ -6,6 +6,8 @@
 #include "common.glsl"
 #include "kquant.glsl"
 layout(local_size_x = 256) in;
+// 1: token_embd is BF16 (4096 B per row; the GSQ-RCO file, TODO V7), 0: Q5_K
+layout(constant_id = 0) const uint EMB_BF16 = 0;
 layout(push_constant, scalar) uniform P {
     U32Buf step;   // u32[1] = token id
     U8Buf emb;     // token_embd, 1408 B per row
@@ -16,6 +18,13 @@ void main() {
     uint col = gl_WorkGroupID.y;
     uint tok = p.step.v[1u + col];
     uint sb = gl_WorkGroupID.x, j = gl_LocalInvocationIndex;
+    if (EMB_BF16 != 0u) {
+        uint i = sb * 256u + j;
+        uint64_t at = uint64_t(p.emb) + uint64_t(tok) * 4096ul + uint64_t(2u * i);
+        float y = uintBitsToFloat(((uint(U8Buf(at).v[0]) | (uint(U8Buf(at).v[1]) << 8))) << 16);
+        [[unroll]] for (uint s = 0u; s < 4u; s++) p.res.v[8192u * col + s * 2048u + i] = y;
+        return;
+    }
     uint64_t row = uint64_t(p.emb) + uint64_t(tok) * 1408ul + uint64_t(sb) * 176ul;
     U8Buf b = U8Buf(row);
     uint w0 = uint(b.v[0]) | (uint(b.v[1]) << 8) | (uint(b.v[2]) << 16) | (uint(b.v[3]) << 24);

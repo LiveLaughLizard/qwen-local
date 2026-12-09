@@ -16,7 +16,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 pub struct Options {
-    /// 65536, 131072 or 262144 (tiered K/V cache).
+    /// 65536, 131072, or 262144 / 524288 / 1048576 (tiered K/V cache).
     pub ctx: u32,
     /// Q8_0 K/V cells (the serving format at 131072) instead of F16.
     pub kv_q8: bool,
@@ -178,6 +178,13 @@ fn serve(
         for l in dec.memory_report(&dw).lines() {
             eprintln!("engine: {l}");
         }
+        // the weights are on the card: give their page cache to the n-gram table (TODO V9), and read
+        // back what of the table the upload pushed out
+        let table = w.ple_table.t.shard;
+        for s in (0..w.model.files.len()).filter(|&s| s != table) {
+            w.model.evict(s);
+        }
+        w.model.prefetch(&w.ple_table.t);
         let w = w.clone();
         pin = Some(std::thread::spawn(move || {
             let t = Instant::now();

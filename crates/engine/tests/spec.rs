@@ -61,10 +61,18 @@ fn report(name: &str, g: &Generated) {
 #[ignore = "needs the GPU"]
 fn spec_equals_plain() {
     const COMPOSITORS: [&str; 8] = [
-        "Hyprland", "sway", "kwin_wayland", "gnome-shell", "niri", "river", "labwc", "weston",
+        "Hyprland",
+        "sway",
+        "kwin_wayland",
+        "gnome-shell",
+        "niri",
+        "river",
+        "labwc",
+        "weston",
     ];
     let desktop = std::fs::read_dir("/proc").unwrap().flatten().any(|e| {
-        std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| COMPOSITORS.contains(&c.trim()))
+        std::fs::read_to_string(e.path().join("comm"))
+            .is_ok_and(|c| COMPOSITORS.contains(&c.trim()))
     });
     assert!(
         !desktop || std::env::var_os("SPEC_ON_DESKTOP").is_some(),
@@ -84,7 +92,10 @@ fn spec_equals_plain() {
     // serving policy; "" = MTP drafts only
     let suffix_modes = std::env::var("SPEC_SUFFIX").unwrap_or("3,auto".into());
     let home = env!("HOME");
-    let mp = Path::new(home).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let mp = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || Path::new(home).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"),
+        Into::into,
+    );
     let w = model::Weights::open(&mp).unwrap();
     let tok = tokenizer::Tokenizer::from_gguf(&w.model).unwrap();
     let tpl = template::ChatTemplate::from_gguf(&w.model).unwrap();
@@ -429,7 +440,10 @@ fn next_turn(
 #[ignore = "needs the GPU"]
 fn two_turns() {
     let home = env!("HOME");
-    let mp = Path::new(home).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let mp = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || Path::new(home).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"),
+        Into::into,
+    );
     let w = model::Weights::open(&mp).unwrap();
     let tok = tokenizer::Tokenizer::from_gguf(&w.model).unwrap();
     let tpl = template::ChatTemplate::from_gguf(&w.model).unwrap();
@@ -584,7 +598,10 @@ fn two_turns() {
 #[ignore = "needs the GPU"]
 fn slots() {
     let home = env!("HOME");
-    let mp = Path::new(home).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let mp = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || Path::new(home).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"),
+        Into::into,
+    );
     let w = model::Weights::open(&mp).unwrap();
     let tok = tokenizer::Tokenizer::from_gguf(&w.model).unwrap();
     let tpl = template::ChatTemplate::from_gguf(&w.model).unwrap();

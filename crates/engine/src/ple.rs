@@ -66,8 +66,12 @@ pub const STORE_BYTES: u64 = 4 * 8192 * 4;
 /// Device addresses of the token embedding and the layer-1 PLE weights.
 #[derive(Clone, Copy, Debug)]
 pub struct PleW {
-    /// Q5_K [2048 × 248320].
+    /// Q5_K or BF16 [2048 × 248320] ([`PleW::emb_bf16`]).
     pub emb: u64,
+    /// The token embedding is BF16 (the GSQ-RCO file, TODO V7), else Q5_K.
+    pub emb_bf16: bool,
+    /// The PLE conv weights are BF16, else F16.
+    pub conv_bf16: bool,
     pub key_ty: GgmlType,
     /// 8192 × 2048
     pub key: u64,
@@ -96,15 +100,24 @@ impl PleW {
             t("blk.1.ple_value.weight"),
             t("blk.1.ple_conv1d.weight"),
         );
-        assert_eq!(
-            (te.ty, te.dims.clone()),
-            (GgmlType::Q5_K, vec![2048, 248_320])
+        assert_eq!(te.dims, vec![2048, 248_320]);
+        assert!(
+            matches!(te.ty, GgmlType::Q5_K | GgmlType::BF16),
+            "token_embd {}",
+            te.ty
         );
         assert_eq!(pk.dims, vec![2048, 8192]);
         assert_eq!(pv.dims, vec![2048, 2048]);
-        assert_eq!((pc.ty, pc.dims.clone()), (GgmlType::F16, vec![4, 8192]));
+        assert_eq!(pc.dims, vec![4, 8192]);
+        assert!(
+            matches!(pc.ty, GgmlType::F16 | GgmlType::BF16),
+            "ple_conv1d {}",
+            pc.ty
+        );
         PleW {
             emb: te.addr,
+            emb_bf16: te.ty == GgmlType::BF16,
+            conv_bf16: pc.ty == GgmlType::BF16,
             key_ty: pk.ty,
             key: pk.addr,
             value_ty: pv.ty,
@@ -137,11 +150,13 @@ pub struct PleKernels {
 }
 
 impl PleKernels {
-    pub fn new(gpu: &Gpu) -> Result<PleKernels> {
+    /// Kernels for the weight forms of `w` (spec constant 0: BF16 embedding / BF16 conv weights).
+    pub fn new(gpu: &Gpu, w: &PleW) -> Result<PleKernels> {
+        let (e, c) = ([w.emb_bf16 as u32], [w.conv_bf16 as u32]);
         Ok(PleKernels {
-            embed: gpu.kernel("embed", kernels::EMBED, 32, &[])?,
-            mix: gpu.kernel("ple_mix", kernels::PLE_MIX, 32, &[])?,
-            mix_win: gpu.kernel("ple_mix_win", kernels::PLE_MIX_WIN, 32, &[])?,
+            embed: gpu.kernel("embed", kernels::EMBED, 32, &e)?,
+            mix: gpu.kernel("ple_mix", kernels::PLE_MIX, 32, &c)?,
+            mix_win: gpu.kernel("ple_mix_win", kernels::PLE_MIX_WIN, 32, &c)?,
         })
     }
 

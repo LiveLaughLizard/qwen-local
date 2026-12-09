@@ -19,12 +19,12 @@ layout(push_constant, scalar) uniform P {
 #include "mtp_input.glsl"
 void main() {
     uint s = gl_WorkGroupID.x, t = gl_LocalInvocationIndex;
-    uint64_t row = uint64_t(p.emb) + uint64_t(p.tok.v[0]) * 1408ul;
+    uint64_t row = emb_row(uint64_t(p.emb), p.tok.v[0]);
     float e[8], hv[8];
     float se = 0.0, sh = 0.0;
     [[unroll]] for (uint j = 0u; j < 8u; j++) {
         uint i = t + 256u * j;
-        e[j] = q5k(row, i);
+        e[j] = emb_at(row, i);
         hv[j] = p.h.v[2048u * s + i];
         se += e[j] * e[j];
         sh += hv[j] * hv[j];

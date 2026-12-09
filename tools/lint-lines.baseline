@@ -1,1 +1,3 @@
 - crates/tokenizer/src/unicode_data.rs
+- crates/quant/src/iq_grids.rs
+- kernels/inc/iq_grids.glsl

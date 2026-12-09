@@ -8,11 +8,12 @@
 //! keeps its activations in registers and walks down the rows (`mvr_*`: routed experts, `mvd_*`: dense
 //! with window columns).
 
-use gguf::{GgmlType, Model, TensorInfo};
+use gguf::GgmlType;
 use gpu::{Args, Gpu, Kernel, Recorder, Result, kernels};
-use rayon::prelude::*;
 
+mod reference;
 mod rows;
+pub use reference::reference;
 pub use rows::{DenseRows, Rule, Shapes, dense_rows_kernel, parse_rules};
 
 /// Push-constant block of `matvec.glsl` (72 bytes).
@@ -44,7 +45,13 @@ pub struct MvArgs {
 }
 unsafe impl Args for MvArgs {}
 
-pub const TYPES: [GgmlType; 7] = [
+pub const TYPES: [GgmlType; 13] = [
+    GgmlType::IQ1_M,
+    GgmlType::IQ2_XXS,
+    GgmlType::IQ2_XS,
+    GgmlType::IQ2_S,
+    GgmlType::IQ3_XXS,
+    GgmlType::IQ3_S,
     GgmlType::F32,
     GgmlType::BF16,
     GgmlType::Q8_0,
@@ -62,6 +69,13 @@ pub fn unit_weights(ty: GgmlType) -> u64 {
         GgmlType::Q8_0 => 64,
         GgmlType::Q4_K | GgmlType::Q5_K => 64,
         GgmlType::Q6_K | GgmlType::IQ4_XS => 16,
+        // the grid formats: one 32-weight sub-block (kernels/inc/iq_common.glsl)
+        GgmlType::IQ1_M
+        | GgmlType::IQ2_XXS
+        | GgmlType::IQ2_XS
+        | GgmlType::IQ2_S
+        | GgmlType::IQ3_XXS
+        | GgmlType::IQ3_S => 32,
         t => panic!("matvec: type {t} not supported"),
     }
 }
@@ -178,6 +192,12 @@ impl MatVec {
             GgmlType::Q5_K => ("mv_q5_k", kernels::MV_Q5_K),
             GgmlType::Q6_K => ("mv_q6_k", kernels::MV_Q6_K),
             GgmlType::IQ4_XS => ("mv_iq4_xs", kernels::MV_IQ4_XS),
+            GgmlType::IQ1_M => ("mv_iq1_m", kernels::MV_IQ1_M),
+            GgmlType::IQ2_XXS => ("mv_iq2_xxs", kernels::MV_IQ2_XXS),
+            GgmlType::IQ2_XS => ("mv_iq2_xs", kernels::MV_IQ2_XS),
+            GgmlType::IQ2_S => ("mv_iq2_s", kernels::MV_IQ2_S),
+            GgmlType::IQ3_XXS => ("mv_iq3_xxs", kernels::MV_IQ3_XXS),
+            GgmlType::IQ3_S => ("mv_iq3_s", kernels::MV_IQ3_S),
             t => panic!("matvec: type {t} not supported"),
         }
     }
@@ -259,9 +279,12 @@ impl MatVec {
             r.dispatch(&ks[idx].1, [rows.div_ceil(rpg), 1, 1], &args);
             return;
         }
-        // routed-expert shapes: lanes own a K segment and walk down the rows (kernels/mvr_*.comp)
-        if let Some((name, spv, rpg, form)) =
-            (sh.rows_kernel(ty, k, rows)).filter(|_| bt.cols == 1 && self.rows_kernels)
+        // routed-expert shapes: lanes own a K segment and walk down the rows (kernels/mvr_*.comp). Only calls
+        // with an expert list: in the GSQ-RCO file dense matrices have these shapes too (IQ4_XS attn_q /
+        // attn_qkv_gate, K 2048), and a dense call takes the skeleton at every column count, so a window
+        // column keeps the bits of the plain step (TODO V11: `window_vs_steps` differed until this).
+        if let Some((name, spv, rpg, form)) = (sh.rows_kernel(ty, k, rows))
+            .filter(|_| bt.cols == 1 && bt.ids != 0 && self.rows_kernels)
         {
             // one 32-lane ballot over the 8 · cols slots (kernels/inc/expert_slots.glsl)
             assert!((1..=4).contains(&bt.expert_cols));
@@ -365,41 +388,4 @@ impl MatVec {
             gpu.destroy_kernel(k);
         }
     }
-}
-
-/// CPU reference: rows `[r0, r0 + n)` of `t` (a 3-D expert tensor counts as `n_experts × rows`
-/// consecutive rows) dotted with `x` in f64 after bit-exact dequantisation. Returns the dot
-/// products and Σ|w·x| per row (the scale for error bounds).
-pub fn reference(m: &Model, t: &TensorInfo, r0: u64, n: u64, x: &[f32]) -> (Vec<f64>, Vec<f64>) {
-    let k = t.row_len() as usize;
-    assert_eq!(x.len(), k);
-    let chunk = 256u64;
-    let parts: Vec<(Vec<f64>, Vec<f64>)> = (0..n.div_ceil(chunk))
-        .into_par_iter()
-        .map(|c| {
-            let a = r0 + c * chunk;
-            let cnt = chunk.min(r0 + n - a);
-            let w = quant::dequantize_rows(m, t, a, cnt);
-            let mut dots = Vec::with_capacity(cnt as usize);
-            let mut abs = Vec::with_capacity(cnt as usize);
-            for row in w.chunks_exact(k) {
-                let (mut s, mut sa) = (0f64, 0f64);
-                for (wi, xi) in row.iter().zip(x) {
-                    let p = *wi as f64 * *xi as f64;
-                    s += p;
-                    sa += p.abs();
-                }
-                dots.push(s);
-                abs.push(sa);
-            }
-            (dots, abs)
-        })
-        .collect();
-    let mut dots = Vec::with_capacity(n as usize);
-    let mut abs = Vec::with_capacity(n as usize);
-    for (d, a) in parts {
-        dots.extend(d);
-        abs.extend(a);
-    }
-    (dots, abs)
 }

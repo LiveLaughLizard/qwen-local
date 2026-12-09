@@ -4,7 +4,8 @@
 //!   amd-engine render < request.json     OpenAI chat request → rendered prompt + token ids
 use std::io::Read;
 
-const DEFAULT_MODEL: &str = "Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf";
+// the GSQ-RCO IQ3_XXS file (TODO V; the UD-IQ4_XS file through AMD_ENGINE_MODEL)
+const DEFAULT_MODEL: &str = "models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

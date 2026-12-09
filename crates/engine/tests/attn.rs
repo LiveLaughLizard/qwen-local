@@ -11,7 +11,6 @@ use engine::weights::load;
 use gpu::{Gpu, Heap, Staging};
 use rayon::prelude::*;
 use reference::{Logits, MtpState, Opts, Reference, State, Trace};
-use std::path::Path;
 use std::time::Instant;
 
 /// rel-L2 tolerance per tensor (f32 GPU math vs the f64-accumulating oracle).
@@ -129,11 +128,16 @@ fn top_k(sc: &[f32], k: usize) -> Vec<u32> {
 #[test]
 #[ignore = "needs the GPU"]
 fn attn_vs_reference() {
-    let mp = Path::new(env!("HOME")).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let mp = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    );
     let w = model::Weights::open(&mp).unwrap();
     let tok = tokenizer::Tokenizer::from_gguf(&w.model).unwrap();
-    let text =
-        std::fs::read_to_string(Path::new(env!("HOME")).join("Tiel/prompts/long.txt")).unwrap();
+    let text = std::fs::read_to_string(benchrun::long_prompt()).unwrap();
     let n_want: usize = std::env::var("ATTN_TOKENS")
         .ok()
         .and_then(|v| v.parse().ok())

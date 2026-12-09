@@ -31,8 +31,7 @@ struct Ctx {
 }
 
 fn setup(n: usize) -> Ctx {
-    let prompt = Path::new(env!("HOME")).join("Tiel/prompts/long.txt");
-    setup_from(n, &benchrun::default_model(), &prompt)
+    setup_from(n, &benchrun::default_model(), &benchrun::long_prompt())
 }
 
 fn setup_from(n: usize, model: &Path, prompt: &Path) -> Ctx {
@@ -372,10 +371,8 @@ fn prefill_profile() {
     let last = *wall_samples.last().unwrap();
     assert!(last < ctx / cn && last * cn + cn.next_multiple_of(64) <= ctx);
     let n = (last + 1) * cn;
-    let prompt = std::env::var_os("PF_PROMPT").map_or_else(
-        || Path::new(env!("HOME")).join("Tiel/prompts/long.txt"),
-        |path| benchrun::repo().join(path),
-    );
+    let prompt = std::env::var_os("PF_PROMPT")
+        .map_or_else(benchrun::long_prompt, |path| benchrun::repo().join(path));
     let model = std::env::var_os("AMD_ENGINE_MODEL")
         .map_or_else(benchrun::default_model, |path| benchrun::repo().join(path));
     let kv_q8 = std::env::var("KV_Q8").is_ok_and(|v| v == "1");

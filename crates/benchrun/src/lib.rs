@@ -20,8 +20,11 @@ pub fn repo() -> PathBuf {
 
 /// The model's first shard (as every runner and the server default to it).
 pub fn default_model() -> PathBuf {
-    Path::new(&std::env::var("HOME").unwrap_or_default())
-        .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+    match std::env::var_os("AMD_ENGINE_MODEL") {
+        Some(p) => PathBuf::from(p),
+        None => Path::new(&std::env::var("HOME").unwrap_or_default())
+            .join("models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"),
+    }
 }
 
 /// `date +%Y%m%d-%H%M%S`, for result file names.
@@ -327,4 +330,15 @@ pub fn spread_line(s: &Value) -> String {
 /// `path` with its extension replaced by `jsonl` (the JSONL beside a runner's TSV).
 pub fn beside(path: &str) -> PathBuf {
     Path::new(path).with_extension("jsonl")
+}
+
+/// The bench prompt `~/Tiel/prompts/long.txt` (19,505 tokens), or on machines without `~/Tiel` the
+/// repository's `bench/workloads/long128k.txt` (TODO V1), whose first tokens serve the same tests.
+pub fn long_prompt() -> PathBuf {
+    let tiel = Path::new(&std::env::var("HOME").unwrap_or_default()).join("Tiel/prompts/long.txt");
+    if tiel.exists() {
+        tiel
+    } else {
+        repo().join("bench/workloads/long128k.txt")
+    }
 }

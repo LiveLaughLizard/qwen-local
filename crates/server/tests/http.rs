@@ -17,8 +17,13 @@ use tower::ServiceExt;
 fn weights() -> Option<&'static model::Weights> {
     static W: OnceLock<Option<model::Weights>> = OnceLock::new();
     W.get_or_init(|| {
-        let p =
-            Path::new(env!("HOME")).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+        let p = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+            || {
+                std::path::Path::new(env!("HOME"))
+                    .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+            },
+            std::path::PathBuf::from,
+        );
         p.exists().then(|| model::Weights::open(&p).unwrap())
     })
     .as_ref()

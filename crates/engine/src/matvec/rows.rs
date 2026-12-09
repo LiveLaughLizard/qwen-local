@@ -14,6 +14,9 @@ pub struct Shapes {
     /// Rows per workgroup of `mvr_iq4_xs` and `mvr_q4_k` (`MVR_RPG` sets both, `MVR_RPG_IQ4` /
     /// `MVR_RPG_Q4K` one).
     pub mvr_rpg: [u32; 2],
+    /// `MVR_IQ=0`: the grid formats' routed experts on the skeleton instead of `mvr_iq*` (TODO V11; another
+    /// summation order). They take the rows per workgroup of `mvr_iq4_xs` (K 2048) and `mvr_q4_k` (K 512).
+    pub mvr_iq: bool,
     /// `MVR_DEDUP=1`: one workgroup serves every window column that picked an expert
     /// (`inc/expert_slots.glsl`; the kernels at `NCOL` = columns pick a row walk for one or two columns by
     /// the hit count, `inc/mvr_*_walk.glsl`). Off by default: every column reads its eight experts itself,
@@ -135,6 +138,7 @@ impl Shapes {
     pub const DEFAULT: Shapes = Shapes {
         mvr: true,
         mvr_rpg: [32, 64],
+        mvr_iq: true,
         dedup: false,
         mvr_lut: 1,
         mvr_q4b: true,
@@ -167,6 +171,7 @@ impl Shapes {
                     env_u32("MVR_RPG_IQ4").or(both).unwrap_or(d.mvr_rpg[0]),
                     env_u32("MVR_RPG_Q4K").or(both).unwrap_or(d.mvr_rpg[1]),
                 ],
+                mvr_iq: std::env::var("MVR_IQ").map_or(d.mvr_iq, |v| v != "0"),
                 dedup: std::env::var("MVR_DEDUP").map_or(d.dedup, |v| v != "0"),
                 mvr_lut: env_u32("MVR_LUT").unwrap_or(d.mvr_lut),
                 mvr_q4b: std::env::var("MVR_Q4B").map_or(d.mvr_q4b, |v| v != "0"),
@@ -264,6 +269,16 @@ impl Shapes {
                 self.mvr_rpg[1],
                 self.mvr_q4b as u32,
             )),
+            // the grid formats (TODO V11): spec constant 1 = sub-blocks per row
+            (t, 2048 | 512) if rows >= 64 && self.mvr_iq && iq_rows(t).is_some() => {
+                let (name, spv) = iq_rows(t).unwrap();
+                let (rpg, sbr) = if k == 2048 {
+                    (self.mvr_rpg[0], 64)
+                } else {
+                    (self.mvr_rpg[1], 16)
+                };
+                Some((name, spv, rpg, sbr))
+            }
             _ => None,
         }
     }
@@ -308,4 +323,17 @@ pub struct DenseRows {
 /// [`Shapes::dense_rows_kernel`] of the process's shapes ([`Shapes::from_env`]).
 pub fn dense_rows_kernel(ty: GgmlType, k: u64, rows: u32) -> Option<DenseRows> {
     Shapes::from_env().dense_rows_kernel(ty, k, rows)
+}
+
+/// The rows-walking kernel of a grid format (TODO V11), if it is one.
+fn iq_rows(ty: GgmlType) -> Option<(&'static str, &'static [u8])> {
+    Some(match ty {
+        GgmlType::IQ1_M => ("mvr_iq1_m", kernels::MVR_IQ1_M),
+        GgmlType::IQ2_XXS => ("mvr_iq2_xxs", kernels::MVR_IQ2_XXS),
+        GgmlType::IQ2_XS => ("mvr_iq2_xs", kernels::MVR_IQ2_XS),
+        GgmlType::IQ2_S => ("mvr_iq2_s", kernels::MVR_IQ2_S),
+        GgmlType::IQ3_XXS => ("mvr_iq3_xxs", kernels::MVR_IQ3_XXS),
+        GgmlType::IQ3_S => ("mvr_iq3_s", kernels::MVR_IQ3_S),
+        _ => return None,
+    })
 }

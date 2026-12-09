@@ -11,10 +11,16 @@ layout(push_constant, scalar) uniform P {
     F16Buf cw;   // f16[4 × 8192], w[k + 4c]
     F32Buf res;  // f32[T][8192] in/out
 } p;
+// 1: the conv weights are BF16 (the GSQ-RCO file, TODO V7), 0: F16
+layout(constant_id = 0) const uint CONV_BF16 = 0;
+float cwv(uint i) {
+    if (CONV_BF16 == 0u) return float(p.cw.v[i]);
+    return uintBitsToFloat(uint(float16BitsToUint16(p.cw.v[i])) << 16);
+}
 void main() {
     uint c = gl_GlobalInvocationID.x, t = gl_WorkGroupID.y;
-    float y = float(p.cw.v[4u * c]) * p.xs.v[8192u * t + c] + float(p.cw.v[4u * c + 1u]) * p.xs.v[8192u * (t + 3u) + c]
-            + float(p.cw.v[4u * c + 2u]) * p.xs.v[8192u * (t + 6u) + c] + float(p.cw.v[4u * c + 3u]) * p.xs.v[8192u * (t + 9u) + c];
+    float y = cwv(4u * c) * p.xs.v[8192u * t + c] + cwv(4u * c + 1u) * p.xs.v[8192u * (t + 3u) + c]
+            + cwv(4u * c + 2u) * p.xs.v[8192u * (t + 6u) + c] + cwv(4u * c + 3u) * p.xs.v[8192u * (t + 9u) + c];
     float conv = y / (1.0 + exp(-y));
     p.res.v[8192u * t + c] += p.vs.v[8192u * t + c] + conv;
 }

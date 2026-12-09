@@ -133,7 +133,13 @@ fn main() {
             (x.to_string(), y.to_string())
         })
         .collect();
-    let mp = Path::new(env!("HOME")).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let mp = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    );
     let tok = model::gguf::Model::open(&mp)
         .ok()
         .and_then(|m| tokenizer::Tokenizer::from_gguf(&m).ok());

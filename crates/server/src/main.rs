@@ -1,6 +1,6 @@
 //! amd-engine-server: the engine behind an OpenAI-compatible endpoint.
 //!
-//!   amd-engine-server [--host 127.0.0.1] [--port 8090] [--ctx 131072 (65536 | 262144)] [--kv q8|f16] [--spec 2]
+//!   amd-engine-server [--host 127.0.0.1] [--port 8090] [--ctx 131072 (65536 | 262144 | 524288 | 1048576)] [--kv q8|f16] [--spec 2]
 //!       [--margins 0.5,1[,m3] | --no-margins] [--shortlist 40960] [--idle-unload SECONDS]
 //!       [--round-log FILE] [--suffix auto|K | --no-suffix]
 //!
@@ -23,7 +23,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-const DEFAULT_MODEL: &str = "Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf";
+// the GSQ-RCO IQ3_XXS file (TODO V; the UD-IQ4_XS file through AMD_ENGINE_MODEL)
+const DEFAULT_MODEL: &str = "models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf";
 
 fn die(msg: String) -> ! {
     eprintln!("amd-engine-server: {msg}");
@@ -46,7 +47,12 @@ fn main() {
         "131072" => 131072,
         // tiered K/V cache (TODO T2): the K/V history in host memory, a ring of it on the card
         "262144" => 262144,
-        o => die(format!("--ctx {o}: 65536, 131072 or 262144")),
+        // the model's trained context (TODO V12): the same tier, 5.8 / 11.7 GiB of K/V history in host RAM
+        "524288" => 524288,
+        "1048576" => 1048576,
+        o => die(format!(
+            "--ctx {o}: 65536, 131072, 262144, 524288 or 1048576"
+        )),
     };
     opt.kv_q8 = match parsed("--kv", if opt.ctx > 65536 { "q8" } else { "f16" }).as_str() {
         "q8" => true,
@@ -122,6 +128,13 @@ fn main() {
             id("</tool_call>"),
         ]));
     }
+    // what to print at startup: the GGUF's own name and the shard-1 file name without the split suffix
+    let name = w.model.kv_str("general.name").unwrap_or("?").to_string();
+    let file = std::path::Path::new(&path)
+        .file_name()
+        .map(|f| f.to_string_lossy().replace("-00001-of-00002.gguf", ""))
+        .unwrap_or_default();
+    let ctx = opt.ctx;
     let (tx, rx) = std::sync::mpsc::channel();
     let loaded = Arc::new(AtomicBool::new(false));
     let mut app =
@@ -161,6 +174,10 @@ fn main() {
             .await
             .unwrap_or_else(|e| die(format!("cannot listen on {addr}: {e}")));
         eprintln!("amd-engine-server: listening on http://{addr}");
+        eprintln!(
+            "amd-engine-server: model {name} ({file}), context {ctx}; API model id \"{id}\"",
+            id = server::api::MODEL_ID,
+        );
         let serve = axum::serve(listener, router(Arc::new(app)));
         let mut term =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();

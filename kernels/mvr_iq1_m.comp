@@ -1,0 +1,14 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Routed-expert mat-vec for IQ1_M weights, rows-walking form (inc/mvr_iq.glsl, decoder inc/sw_iq1_m.glsl);
+// the grid (IQ1S_GRID, 4096 words) from constant memory; MVR_LUT_SHARED copies it to workgroup-shared memory
+// first (measured slower, 2026-12-08: mvr_iq3_s 1,253 → 1,358 µs per round).
+#include "common.glsl"
+#include "wbuf.glsl"
+#include "iq_load.glsl"
+#ifdef MVR_LUT_SHARED
+shared uint lut[4096];
+#define GRID(i) lut[i]
+#endif
+#include "sw_iq1_m.glsl"
+#include "mvr_iq.glsl"

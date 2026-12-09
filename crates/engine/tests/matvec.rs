@@ -1,10 +1,9 @@
 //! GPU mat-vec vs the CPU reference on real weights, every (type, K) combination of the model.
 //! `cargo test -p engine --release --test matvec -- --ignored --nocapture`
 
-use engine::matvec::{MatVec, reference};
+use engine::matvec::{Batch, MatVec, reference};
 use gguf::Model;
 use gpu::{Gpu, Heap, Staging};
-use std::path::Path;
 
 /// Max allowed |gpu − ref| / Σ|w·x| per row.
 const TOL: f64 = 2e-6;
@@ -16,9 +15,13 @@ fn as_bytes<T>(v: &[T]) -> &[u8] {
 #[test]
 #[ignore = "needs the GPU"]
 fn matvec_all_types() {
-    let m = Model::open(
-        Path::new(env!("HOME")).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"),
-    )
+    let m = Model::open(std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    ))
     .unwrap();
     // first tensor of every (type, K) pair among the matrices of shard 1
     let mut cases: Vec<&gguf::TensorInfo> = Vec::new();
@@ -59,11 +62,24 @@ fn matvec_all_types() {
         let xbuf = g.buffer(Heap::Device, k * 4).unwrap();
         let ybuf = g.buffer(Heap::Device, rows * 4).unwrap();
         st.upload(&g, &xbuf, 0, as_bytes(&x)).unwrap();
+        // experts go through an expert list (id 0 = the uploaded expert), as in decode: that is what
+        // selects the rows-walking kernels (`mvr_*`); dense matrices are plain calls
+        let idbuf = g.buffer(Heap::Device, 256).unwrap();
+        st.upload(&g, &idbuf, 0, &0u32.to_le_bytes()).unwrap();
         st.flush(&g).unwrap();
+        let bt = if t.dims.len() == 3 {
+            Batch {
+                ids: idbuf.addr,
+                w_stride: bytes,
+                ..Batch::ONE
+            }
+        } else {
+            Batch::ONE
+        };
         let mut r = g.record(true).unwrap();
         r.fill(&ybuf, 0, rows * 4, 0x7fc0_0000); // NaN: unwritten rows fail the check
         r.barrier();
-        mv.record(
+        mv.record_batch(
             &mut r,
             t.ty,
             wbuf.addr,
@@ -71,6 +87,7 @@ fn matvec_all_types() {
             rows as u32,
             xbuf.addr,
             ybuf.addr,
+            &bt,
         );
         let c = r.finish().unwrap();
         g.run(&c).unwrap();
@@ -110,7 +127,7 @@ fn matvec_all_types() {
         }
         r.barrier();
         for i in 0..copies {
-            mv.record(
+            mv.record_batch(
                 &mut r,
                 t.ty,
                 big.addr + i * stride,
@@ -118,6 +135,7 @@ fn matvec_all_types() {
                 rows as u32,
                 xbuf.addr,
                 ybuf.addr,
+                &bt,
             );
             r.barrier();
         }
@@ -146,7 +164,7 @@ fn matvec_all_types() {
         );
         worst = worst.max(err);
         assert!(err <= TOL, "{}: error {err:.2e} > {TOL:e}", t.name);
-        for b in [wbuf, xbuf, ybuf] {
+        for b in [wbuf, xbuf, ybuf, idbuf] {
             g.free(b);
         }
     }
@@ -163,8 +181,13 @@ fn matvec_all_types() {
 fn mv_sweep() {
     use engine::weights::load;
     use gpu::Heap;
-    let mp = std::path::Path::new(env!("HOME"))
-        .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let mp = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    );
     let m = gguf::Model::open(&mp).unwrap();
     let g = gpu::Gpu::new().unwrap();
     let (dw, _) = load(&g, &m, 1 << 30).unwrap();
@@ -225,8 +248,13 @@ fn mv_cols() {
     use engine::matvec::Batch;
     use engine::weights::load;
     use gpu::Heap;
-    let mp = std::path::Path::new(env!("HOME"))
-        .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let mp = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    );
     let m = gguf::Model::open(&mp).unwrap();
     let g = gpu::Gpu::new().unwrap();
     let (dw, _) = load(&g, &m, 1 << 30).unwrap();
@@ -582,13 +610,20 @@ fn mv_one(
 /// without the GPU; the kernel itself is checked by `matvec_all_types` and `mv_cols`.
 #[test]
 fn mvd_q5_k_host() {
-    let m = Model::open(
-        Path::new(env!("HOME")).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"),
-    )
+    let m = Model::open(std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    ))
     .unwrap();
-    let t = (m.tensors().iter())
-        .find(|t| t.name == "blk.0.attn_qkv_gate.weight")
-        .unwrap();
+    // the first Q5_K matrix with K = 2048 (blk.0.attn_qkv_gate in the UD-IQ4_XS file)
+    let Some(t) = (m.tensors().iter())
+        .find(|t| t.ty == gguf::GgmlType::Q5_K && t.dims.len() == 2 && t.dims[0] == 2048)
+    else {
+        return println!("no Q5_K matrix with K = 2048 in this file: skipped");
+    };
     assert_eq!((t.ty, t.dims[0]), (gguf::GgmlType::Q5_K, 2048));
     let x: Vec<f32> = (0..2048u32)
         .map(|i| {
@@ -676,9 +711,13 @@ fn mvd_q5_k_host() {
 fn mvd_q8_0_layers() {
     use engine::matvec::{Batch, dense_rows_kernel};
     use gguf::GgmlType;
-    let m = Model::open(
-        Path::new(env!("HOME")).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"),
-    )
+    let m = Model::open(std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    ))
     .unwrap();
     let d = dense_rows_kernel(GgmlType::Q8_0, 4096, 2048).expect("MVD turns mvd_q8_0 off");
     let g = Gpu::new().unwrap();
@@ -773,11 +812,20 @@ fn mvd_q8_0_layers() {
 /// `matvec_all_types`, `mv_cols` and `mvd_q8_0_layers`.
 #[test]
 fn mvd_q8_0_host() {
-    let m = Model::open(
-        Path::new(env!("HOME")).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"),
-    )
+    let m = Model::open(std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    ))
     .unwrap();
-    let t = m.tensor("blk.0.ssm_out.weight").unwrap();
+    // the first Q8_0 matrix with K = 4096 (blk.0.ssm_out in the UD-IQ4_XS file)
+    let Some(t) = (m.tensors().iter())
+        .find(|t| t.ty == gguf::GgmlType::Q8_0 && t.dims.len() == 2 && t.dims[0] == 4096)
+    else {
+        return println!("no Q8_0 matrix with K = 4096 in this file: skipped");
+    };
     assert_eq!(
         (t.ty, t.dims[0], t.ty.row_bytes(4096)),
         (gguf::GgmlType::Q8_0, 4096, 4352)
@@ -962,8 +1010,13 @@ fn mv_virtual_lanes() {
     use engine::matvec::{Batch, Rule, Shapes};
     use engine::weights::load;
     use gguf::GgmlType;
-    let mp = std::path::Path::new(env!("HOME"))
-        .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let mp = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    );
     let m = gguf::Model::open(&mp).unwrap();
     let g = gpu::Gpu::new().unwrap();
     let (dw, _) = load(&g, &m, 1 << 30).unwrap();
@@ -1157,8 +1210,13 @@ fn mvr_forms_same_bits() {
     use engine::matvec::{Batch, Shapes};
     use engine::weights::load;
     use gguf::GgmlType;
-    let mp = std::path::Path::new(env!("HOME"))
-        .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let mp = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    );
     let m = gguf::Model::open(&mp).unwrap();
     let g = gpu::Gpu::new().unwrap();
     let (dw, _) = load(&g, &m, 1 << 30).unwrap();

@@ -147,6 +147,7 @@ impl<'g> Decoder<'g> {
                 self.gpu,
                 self.ctx,
                 self.kv_hot().unwrap_or(0),
+                &self.ple,
             )?),
         };
         {
@@ -226,6 +227,7 @@ impl<'g> Decoder<'g> {
                 self.gpu,
                 self.ctx,
                 self.kv_hot().unwrap_or(0),
+                &self.ple,
             )?));
         }
         Ok(())

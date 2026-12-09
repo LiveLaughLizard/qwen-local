@@ -14,7 +14,6 @@ use engine::decode::Decoder;
 use engine::sample::SampleParams;
 use engine::weights::load;
 use gpu::Gpu;
-use std::path::Path;
 
 const CTX: u32 = 65536;
 
@@ -35,11 +34,16 @@ fn stats(l: &[f32]) -> (Vec<f64>, usize, f64) {
 #[ignore = "needs the GPU"]
 fn kv_q8_vs_f16() {
     let (np, ns) = (2624usize, 128usize);
-    let mp = Path::new(env!("HOME")).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let mp = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    );
     let w = model::Weights::open(&mp).unwrap();
     let tok = tokenizer::Tokenizer::from_gguf(&w.model).unwrap();
-    let text =
-        std::fs::read_to_string(Path::new(env!("HOME")).join("Tiel/prompts/long.txt")).unwrap();
+    let text = std::fs::read_to_string(benchrun::long_prompt()).unwrap();
     let ids: Vec<u32> = tok
         .encode(&text, true)
         .into_iter()

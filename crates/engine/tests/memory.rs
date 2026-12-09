@@ -14,7 +14,6 @@ use engine::matvec::MatVec;
 use engine::moe::MoeKernels;
 use engine::weights::load;
 use gpu::{ARENA_MAX, Arena, Gpu, Heap, gib};
-use std::path::Path;
 
 /// Headroom the loader demands on top of the plan (`research/05` §8).
 const MARGIN: u64 = 256 << 20;
@@ -192,7 +191,13 @@ fn footprint_one() {
     let Ok(cfg) = std::env::var("MEM_CONFIG") else {
         return;
     };
-    let mp = Path::new(env!("HOME")).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let mp = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    );
     let m = gguf::Model::open(&mp).unwrap();
     let g = Gpu::new().unwrap();
     let gtt0 = gtt_used();

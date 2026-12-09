@@ -4,11 +4,15 @@
 use engine::weights::{load, plan, verify};
 use gguf::Model;
 use gpu::{ARENA_MAX, Gpu, Heap, gib};
-use std::path::Path;
 
 fn model() -> Model {
-    let default =
-        Path::new(env!("HOME")).join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf");
+    let default = std::env::var_os("AMD_ENGINE_MODEL").map_or_else(
+        || {
+            std::path::Path::new(env!("HOME"))
+                .join("Downloads/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")
+        },
+        std::path::PathBuf::from,
+    );
     Model::open(std::env::var_os("AMD_ENGINE_MODEL").map_or(default, Into::into)).unwrap()
 }
 

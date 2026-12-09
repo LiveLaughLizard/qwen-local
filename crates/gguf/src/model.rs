@@ -136,6 +136,17 @@ impl Model {
     /// Reads a tensor's bytes into the page cache on a detached thread (plain sequential reads of the
     /// file; `MADV_WILLNEED` is capped at the device's read-ahead size and loaded 0.2 of 10.7 GiB). The
     /// tensor's mmapped rows then cost no disk read on first touch.
+    /// Drops shard `shard` from the page cache (`posix_fadvise` DONTNEED; pages this process has mapped
+    /// stay). After the upload shard 1 is not read again, and on a 31 GiB host its cached copy pushes the
+    /// n-gram table out of RAM (TODO V9: 16 ms of PLE row reads per round).
+    pub fn evict(&self, shard: usize) {
+        use std::os::fd::AsRawFd;
+        if let Ok(f) = File::open(&self.files[shard].path) {
+            // SAFETY: a valid descriptor; the call only gives the kernel a hint
+            unsafe { libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+        }
+    }
+
     pub fn prefetch(&self, t: &TensorInfo) {
         use std::os::unix::fs::FileExt;
         let f = &self.files[t.shard];

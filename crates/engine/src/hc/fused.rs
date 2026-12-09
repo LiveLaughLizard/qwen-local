@@ -175,6 +175,11 @@ impl HcFused {
             (false, GgmlType::Q6_K) => ("hc_up_q6_k", kernels::HC_UP_Q6_K, 256),
             (false, GgmlType::Q8_0) => ("hc_up_q8_0", kernels::HC_UP_Q8_0, 256),
             (false, GgmlType::Q5_K) => ("hc_up_q5_k", kernels::HC_UP_Q5_K, 256),
+            // the GSQ-RCO file (TODO V7): Q4_K in the MTP block, BF16 in `output_hc`
+            (true, GgmlType::Q4_K) => ("hc_down_q4_k", kernels::HC_DOWN_Q4_K, 512),
+            (true, GgmlType::BF16) => ("hc_down_bf16", kernels::HC_DOWN_BF16, 512),
+            (false, GgmlType::Q4_K) => ("hc_up_q4_k", kernels::HC_UP_Q4_K, 256),
+            (false, GgmlType::BF16) => ("hc_up_bf16", kernels::HC_UP_BF16, 256),
             _ => panic!("fused mixer: no kernel for {ty} (part A: {a})"),
         };
         let lpr = if a {
