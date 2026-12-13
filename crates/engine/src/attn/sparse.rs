@@ -203,6 +203,7 @@ impl AttnKernels {
                 pooled: cache.pooled(),
                 eps,
                 rope_scale: rope_base.powf(-2.0 / 64.0),
+                rope: s.rope,
             },
         );
         r.barrier();

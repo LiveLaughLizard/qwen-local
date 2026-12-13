@@ -232,7 +232,8 @@ args!(MtpInArgs {
     eps: f32,
     pad: u32,
     first_h: u64,
-    cat_lo: u64
+    cat_lo: u64,
+    img: u64
 });
 
 /// Scratch addresses. The sublayer families share one region (only one of them is alive at a time).
@@ -303,6 +304,8 @@ pub(super) struct Prefill {
     pstep: Buffer,
     /// f32[PF_MAX][2048] host-gathered PLE embeddings (BAR).
     ple_emb: Buffer,
+    /// f32[PF_MAX][2048] image embeddings of the chunk (BAR), row k for token word `IMG_TOKEN | k`.
+    img: Buffer,
     a: Addrs,
 }
 

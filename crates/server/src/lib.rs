@@ -7,5 +7,6 @@
 
 pub mod api;
 pub mod engine_worker;
+pub mod media;
 pub mod text;
 pub mod worker;

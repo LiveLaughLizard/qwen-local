@@ -14,3 +14,5 @@ bench/results/*/sel-*.bin
 # Claude Code worktrees and scratch
 .claude/worktrees/
 .claude/*.patch
+# vision parity inputs and llama.cpp outputs (tools/vision-refs.sh), up to 17 MB each
+data/vision/

@@ -23,6 +23,8 @@ pub(crate) struct EmbedArgs {
     pub(crate) step: u64,
     pub(crate) emb: u64,
     pub(crate) res: u64,
+    /// f32[k][2048] image embeddings for token words `IMG_TOKEN | k` (prefill only; 0 otherwise).
+    pub(crate) img: u64,
 }
 unsafe impl Args for EmbedArgs {}
 
@@ -182,6 +184,7 @@ impl PleKernels {
                 step,
                 emb: w.emb,
                 res,
+                img: 0,
             },
         );
     }

@@ -74,6 +74,7 @@ impl<'g> Decoder<'g> {
             gather: gpu.kernel("gather_rows", kernels::GATHER_ROWS, 32, &[])?,
         };
         let step = gpu.buffer(Heap::Bar, STEP_BYTES)?;
+        let rope = gpu.buffer(Heap::Bar, ROPE_BYTES)?;
 
         let ab = AttnScratch::bytes(ctx);
         let mut sizes: Vec<u64> = Vec::new();
@@ -125,6 +126,7 @@ impl<'g> Decoder<'g> {
             sel: a(ab[8])?,
             part: a(ab[9])?,
             o: a(ab[10])?,
+            rope: rope.addr,
         };
         let mb = MoeScratch::BYTES;
         let moe = MoeScratch {
@@ -238,9 +240,10 @@ impl<'g> Decoder<'g> {
             .sum();
         total += n_gdn * store_bytes + STORE_BYTES;
         let mut wscratch = gpu.arena(Heap::Device, total)?;
-        let ws = Scratch::alloc(ctx, MAX_COLS as u64, &mut |n| {
+        let mut ws = Scratch::alloc(ctx, MAX_COLS as u64, &mut |n| {
             wscratch.alloc(n).map(|s| s.addr)
         })?;
+        ws.attn.rope = rope.addr;
         let mut gdn_stores = Vec::with_capacity(N_LAYER);
         for il in 0..N_LAYER {
             gdn_stores.push(if is_attn(il) {
@@ -270,6 +273,7 @@ impl<'g> Decoder<'g> {
             hosts,
             tier: Default::default(),
             step,
+            rope,
             scratch,
             states,
             caches,
@@ -313,6 +317,7 @@ impl<'g> Decoder<'g> {
             let o = STEP_MTP_PARAMS as usize;
             b[o..o + g.as_bytes().len()].copy_from_slice(g.as_bytes());
         }
+        d.set_rope(0, 0, &[]);
         d.rerecord()?;
         let (sb, ctr) = (&d.scratch.buffer, d.s.hcf.counter);
         gpu.once(|r| r.fill(sb, ctr - sb.addr, 16, 0))?;

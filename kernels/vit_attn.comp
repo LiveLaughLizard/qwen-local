@@ -1,0 +1,66 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Vision encoder (TODO VIS): full (non-causal) attention of one head over all T patches, one query per
+// thread, keys and values streamed through shared memory 64 at a time with an online softmax (f32).
+// q is pre-scaled. Output token-major f32[t][1152] at 72 · h. grid (ceil(T / 64), 16 heads).
+#include "common.glsl"
+layout(local_size_x = 64) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf q;      // f32[16][T][72]
+    F32Buf k;      // f32[16][T][72]
+    F32Buf v;      // f32[16][T][72]
+    F32Buf o;      // out f32[T][os]
+    uint nt;
+    uint os;
+    uint bf16;     // 1: round the output to BF16 (a GEMM input as ggml rounds it)
+    uint pad;
+} p;
+shared float ks[64][73];
+shared float vs[64][72];
+void main() {
+    uint h = gl_WorkGroupID.y, i = gl_LocalInvocationIndex;
+    uint t = gl_WorkGroupID.x * 64u + i;
+    bool live = t < p.nt;
+    float qv[72], acc[72];
+    uint qo = (h * p.nt + min(t, p.nt - 1u)) * 72u;
+    [[unroll]] for (uint d = 0u; d < 72u; d++) {
+        qv[d] = p.q.v[qo + d];
+        acc[d] = 0.0;
+    }
+    float mx = -1e30, sum = 0.0;
+    for (uint j0 = 0u; j0 < p.nt; j0 += 64u) {
+        uint nj = min(64u, p.nt - j0);
+        barrier();
+        // 64 threads load 64 rows of 72 keys and values
+        for (uint e = i; e < 64u * 72u; e += 64u) {
+            uint r = e / 72u, d = e % 72u;
+            uint src = (h * p.nt + j0 + min(r, nj - 1u)) * 72u + d;
+            ks[r][d] = p.k.v[src];
+            vs[r][d] = p.v.v[src];
+        }
+        barrier();
+        for (uint j = 0u; j < nj; j++) {
+            float s = 0.0;
+            [[unroll]] for (uint d = 0u; d < 72u; d++) s += qv[d] * ks[j][d];
+            if (s > mx) {
+                float f = exp(mx - s);
+                sum *= f;
+                [[unroll]] for (uint d = 0u; d < 72u; d++) acc[d] *= f;
+                mx = s;
+            }
+            float e = exp(s - mx);
+            sum += e;
+            [[unroll]] for (uint d = 0u; d < 72u; d++) acc[d] += e * vs[j][d];
+        }
+    }
+    if (!live) return;
+    float r = 1.0 / sum;
+    [[unroll]] for (uint d = 0u; d < 72u; d++) {
+        float y = acc[d] * r;
+        if (p.bf16 != 0u) {
+            uint u = floatBitsToUint(y);
+            y = uintBitsToFloat((u + 0x7fffu + ((u >> 16) & 1u)) & 0xffff0000u);
+        }
+        p.o.v[t * p.os + 72u * h + d] = y;
+    }
+}

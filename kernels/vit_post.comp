@@ -1,0 +1,36 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Vision encoder (TODO VIS): what follows a GEMM, per element of the first `n` columns of token row t:
+//   v = c[t][i] + bias[t · bs + i]           (bs = 0: a bias vector; bs = n: a matrix, e.g. bias + position)
+//   mode 0: y = v;  mode 1: y = gelu(v) (tanh form);  mode 2: y += v (residual, in place)
+// grid (ceil(n / 256), tokens).
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf c;      // f32[t][cs]
+    F32Buf bias;
+    F32Buf y;      // f32[t][ys]
+    uint n;
+    uint cs;
+    uint ys;
+    uint bs;
+    uint mode;
+    uint bf16;     // 1: round modes 0 and 1 to BF16 (a GEMM input as ggml rounds it)
+} p;
+void main() {
+    uint i = gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex, t = gl_WorkGroupID.y;
+    if (i >= p.n) return;
+    float v = p.c.v[t * p.cs + i] + p.bias.v[t * p.bs + i];
+    uint o = t * p.ys + i;
+    if (p.mode == 1u) {
+        const float C = 0.7978845608;
+        v = 0.5 * v * (1.0 + tanh(C * v * (1.0 + 0.044715 * v * v)));
+        if (p.bf16 != 0u) {
+            uint u = floatBitsToUint(v);
+            v = uintBitsToFloat((u + 0x7fffu + ((u >> 16) & 1u)) & 0xffff0000u);
+        }
+    } else if (p.mode == 2u) {
+        v += p.y.v[o];
+    }
+    p.y.v[o] = v;
+}

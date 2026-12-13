@@ -12,12 +12,19 @@ layout(push_constant, scalar) uniform P {
     U32Buf step;   // u32[1] = token id
     U8Buf emb;     // token_embd, 1408 B per row
     F32Buf res;    // out f32[4 × 2048]
+    F32Buf img;    // prefill: f32[k][2048] image embeddings, for token words 0x80000000 | k (TODO VIS)
 } p;
 void main() {
     // verify window: grid y = column; token of column c = step word 1 + c, res [c][8192]
     uint col = gl_WorkGroupID.y;
     uint tok = p.step.v[1u + col];
     uint sb = gl_WorkGroupID.x, j = gl_LocalInvocationIndex;
+    if (tok >= 0x80000000u) {
+        uint i = sb * 256u + j;
+        float y = p.img.v[2048u * (tok & 0x7fffffffu) + i];
+        [[unroll]] for (uint s = 0u; s < 4u; s++) p.res.v[8192u * col + s * 2048u + i] = y;
+        return;
+    }
     if (EMB_BF16 != 0u) {
         uint i = sb * 256u + j;
         uint64_t at = uint64_t(p.emb) + uint64_t(tok) * 4096ul + uint64_t(2u * i);

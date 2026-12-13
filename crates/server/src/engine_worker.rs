@@ -157,6 +157,8 @@ fn serve(
         result = dec.set_shortlist(&ids, 8192).map_err(failure);
     }
     let mut sess = Session::default();
+    // the vision encoder on the GPU (TODO VIS), built by the first image
+    let mut vit: Option<engine::vit::VitGpu> = None;
     let mut load_s = t_load.elapsed().as_secs_f64();
     // TODO B6: a log that cannot be opened is reported, not fatal
     let mut round_log = opt.round_log.as_ref().and_then(|p| {
@@ -246,11 +248,30 @@ fn serve(
             (&mut cold, 0, 0, 0)
         };
         let t_req = std::time::Instant::now();
-        let r = spec::generate_in(
+        // images (TODO VIS): encoded here, in the idle prefill scratch; counted as prompt time
+        let images = if req.images.is_empty() {
+            Ok(Vec::new())
+        } else {
+            dec.lend_scratch()
+                .map_err(|e| format!("vision: {e:?}"))
+                .and_then(|sb| crate::media::encode_all(&req.images, &g, &mut vit, sb))
+        };
+        let img_s = t_req.elapsed().as_secs_f64();
+        let images = match images {
+            Ok(v) => v,
+            Err(m) => {
+                let f = Failure::Internal(m);
+                sink.finish(Err(f.clone()));
+                result = Err(f);
+                continue;
+            }
+        };
+        let r = spec::generate_media(
             w,
             &mut dec,
             session,
             &req.prompt,
+            &images,
             Some(&mut rng),
             spec::Config {
                 n: req.max_tokens,
@@ -289,7 +310,7 @@ fn serve(
                 sink.finish(Ok(GenStats {
                     prompt_n: req.prompt.len() - s.reused,
                     cache_n: s.reused,
-                    prompt_s: s.prompt_s,
+                    prompt_s: s.prompt_s + img_s,
                     predicted_n: g.tokens.len(),
                     predicted_s: s.gen_s,
                     draft_n: s.drafted,
@@ -311,6 +332,9 @@ fn serve(
                 result = Err(f);
             }
         }
+    }
+    if let Some(v) = vit.take() {
+        v.destroy(&g);
     }
     sess.destroy(&mut dec);
     dec.destroy();

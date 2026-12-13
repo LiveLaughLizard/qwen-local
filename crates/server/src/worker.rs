@@ -47,6 +47,8 @@ impl Sampling {
 pub struct GenRequest {
     pub cache_prompt: bool,
     pub prompt: Vec<u32>,
+    /// The images whose tokens are in `prompt` (TODO VIS).
+    pub images: Vec<crate::media::Slot>,
     /// ≥ 1, and prompt + max_tokens fit the context.
     pub max_tokens: usize,
     pub sampling: Sampling,

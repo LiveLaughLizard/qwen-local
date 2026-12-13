@@ -34,10 +34,13 @@ pub use experts::ExpertIds;
 mod memory;
 pub use memory::MemoryReport;
 mod mtp;
+mod rope;
 mod shortlist;
 mod step;
 mod tier;
 mod window;
+use rope::ROPE_BYTES;
+pub use rope::{IMG_TOKEN, ROPE_MAX};
 
 pub const N_LAYER: usize = 40;
 /// Step-buffer layout (bytes).
@@ -195,6 +198,8 @@ pub struct Decoder<'g> {
     /// Tiered cache: what host memory and the rings hold, trunk caches and MTP cache.
     tier: [tier::Tier; 2],
     step: Buffer,
+    /// M-RoPE positions of image prompts (BAR, [`Decoder::set_rope`]).
+    rope: Buffer,
     scratch: Arena,
     states: Arena,
     caches: Vec<Buffer>,
@@ -323,6 +328,7 @@ impl<'g> Decoder<'g> {
         self.cmd_draft.clear();
         self.elog_destroy();
         g.free(self.step);
+        g.free(self.rope);
         g.free(self.wscratch.buffer);
         if let Some(b) = self.snap.take() {
             g.free(b);

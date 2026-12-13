@@ -54,6 +54,7 @@ pub(crate) struct PrepArgs {
     pub(crate) pooled: u64,
     pub(crate) eps: f32,
     pub(crate) rope_scale: f32,
+    pub(crate) rope: u64,
 }
 unsafe impl Args for PrepArgs {}
 
@@ -313,6 +314,9 @@ pub struct AttnScratch {
     pub part: u64,
     /// f32[4096] gated attention output
     pub o: u64,
+    /// M-RoPE position table ([`crate::decode::Decoder::set_rope`], `attn_prep.comp`); 0 = a cell's
+    /// rotation position is the cell.
+    pub rope: u64,
 }
 
 impl AttnScratch {

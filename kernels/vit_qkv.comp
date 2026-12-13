@@ -1,0 +1,47 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Vision encoder (TODO VIS): fused q | k | v projections (+ bias) of token t, head h → 2-D vision RoPE on
+// q and k, head-major outputs for the attention. Pair m < 36 rotates elements (m, m + 36) by
+// theta = row · s^m (m < 18) or column · s^(m − 18) (m ≥ 18), s = 10000^(−2/36), the f32 ladder of
+// ggml_mrope_cache_init in vision mode; q is scaled by 1/sqrt(72). grid (16 heads, tokens), 64 threads.
+#include "common.glsl"
+layout(local_size_x = 64) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf c;      // f32[t][cs]: q (1152) | k (1152) | v (1152)
+    F32Buf bias;   // f32[3456]
+    U32Buf pos;    // u32[t][2] = (row, column) of the patch
+    F32Buf q;      // out f32[16][T][72]
+    F32Buf k;      // out f32[16][T][72]
+    F32Buf v;      // out f32[16][T][72]
+    uint cs;
+    uint t0;       // token index of row 0 of `c` and `pos` (a chunk of the image)
+    uint nt;       // T, tokens of the whole image
+    float scale;   // s
+} p;
+#include "rope.glsl"
+void main() {
+    uint h = gl_WorkGroupID.x, tl = gl_WorkGroupID.y, i = gl_LocalInvocationIndex;
+    uint t = p.t0 + tl;
+    uint co = tl * p.cs + 72u * h;
+    uint o = (h * p.nt + t) * 72u;
+    if (i < 36u) {
+        uint m = i;
+        float th = float(m < 18u ? p.pos.v[2u * tl] : p.pos.v[2u * tl + 1u]);
+        // ggml scales theta_t and theta_h at every pair and restarts theta_h at the column at pair 18,
+        // so pair m ≥ 18 has column · s^(m − 18)
+        uint steps = m < 18u ? m : m - 18u;
+        for (uint j = 0u; j < steps; j++) th *= p.scale;
+        float sn, cn;
+        sincos_f64(th, sn, cn);
+        const float qs = 0.11785113019775793; // 1 / sqrt(72)
+        float a = p.c.v[co + m] + p.bias.v[72u * h + m];
+        float b = p.c.v[co + m + 36u] + p.bias.v[72u * h + m + 36u];
+        p.q.v[o + m] = (a * cn - b * sn) * qs;
+        p.q.v[o + m + 36u] = (a * sn + b * cn) * qs;
+        a = p.c.v[co + 1152u + m] + p.bias.v[1152u + 72u * h + m];
+        b = p.c.v[co + 1152u + m + 36u] + p.bias.v[1152u + 72u * h + m + 36u];
+        p.k.v[o + m] = a * cn - b * sn;
+        p.k.v[o + m + 36u] = a * sn + b * cn;
+    }
+    for (uint e = i; e < 72u; e += 64u) p.v.v[o + e] = p.c.v[co + 2304u + e] + p.bias.v[2304u + 72u * h + e];
+}

@@ -136,6 +136,7 @@ impl<'g> Decoder<'g> {
             add("weights", &a.buffer);
         }
         add("step buffer", &self.step);
+        add("rope table", &self.rope);
         add("decode scratch", &self.scratch.buffer);
         add("GDN states", &self.states.buffer);
         let n = self.caches.len();

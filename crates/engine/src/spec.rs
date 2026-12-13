@@ -20,8 +20,12 @@ use rayon::prelude::*;
 use std::time::Instant;
 
 mod generate;
+mod prompt;
 mod resume;
 pub use generate::*;
+pub mod media;
+use media::Media;
+pub use media::{IMG_ID_BASE, IMG_MODEL_ID, PromptImage, image_ids, model_id};
 use resume::resume;
 mod timeline;
 pub use timeline::Timeline;
@@ -71,7 +75,7 @@ fn with_hist(mut p: SampleParams, rnd: f64, seq: &[u32], more: &[u32]) -> Sample
         .iter()
         .chain(&more[more.len() - (n - from_seq)..]);
     for (h, &t) in p.hist.iter_mut().zip(tail) {
-        *h = t;
+        *h = model_id(t);
     }
     p.n_hist = n as u32;
     p

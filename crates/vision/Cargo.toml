@@ -1,0 +1,15 @@
+[package]
+name = "vision"
+description = "Qwen4-35B-A3B vision encoder (Qwen3-VL ViT + merger, mmproj GGUF): image -> 2048-dim token embeddings"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gguf = { path = "../gguf" }
+rayon = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+
+[lints]
+workspace = true

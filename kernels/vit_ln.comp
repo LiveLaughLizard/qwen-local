@@ -1,0 +1,46 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// Vision encoder (TODO VIS): LayerNorm of one token row per workgroup, y = (x - mean) / sqrt(var + eps) · w + b,
+// as ggml_norm then mul / add (two passes over the row: mean, then the centred variance).
+#include "common.glsl"
+layout(local_size_x = 256) in;
+layout(push_constant, scalar) uniform P {
+    F32Buf x;      // f32[t][n], `xs` floats apart
+    F32Buf w;      // f32[n]
+    F32Buf b;      // f32[n]
+    F32Buf y;      // out f32[t][n], `ys` floats apart
+    uint n;
+    uint xs;
+    uint ys;
+    float eps;
+    uint bf16;     // 1: round the output to BF16 (a GEMM input as ggml rounds it)
+} p;
+float rnd(float x) {
+    if (p.bf16 == 0u) return x;
+    uint u = floatBitsToUint(x);
+    return uintBitsToFloat((u + 0x7fffu + ((u >> 16) & 1u)) & 0xffff0000u);
+}
+shared float red[8];
+float group_sum(float v) {
+    v = subgroupAdd(v);
+    if (subgroupElect()) red[gl_SubgroupID] = v;
+    barrier();
+    float s = 0.0;
+    for (uint i = 0u; i < gl_NumSubgroups; i++) s += red[i];
+    barrier();
+    return s;
+}
+void main() {
+    uint t = gl_WorkGroupID.x, i0 = gl_LocalInvocationIndex;
+    uint xo = t * p.xs, yo = t * p.ys;
+    float s = 0.0;
+    for (uint i = i0; i < p.n; i += 256u) s += p.x.v[xo + i];
+    float mean = group_sum(s) / float(p.n);
+    float q = 0.0;
+    for (uint i = i0; i < p.n; i += 256u) {
+        float d = p.x.v[xo + i] - mean;
+        q += d * d;
+    }
+    float r = 1.0 / sqrt(group_sum(q) / float(p.n) + p.eps);
+    for (uint i = i0; i < p.n; i += 256u) p.y.v[yo + i] = rnd((p.x.v[xo + i] - mean) * r * p.w.v[i] + p.b.v[i]);
+}

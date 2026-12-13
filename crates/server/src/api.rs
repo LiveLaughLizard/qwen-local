@@ -80,6 +80,8 @@ pub struct App {
     /// environment block (TODO B1). Set by `main`.
     pub config: Value,
     started: u64,
+    /// Images (TODO VIS); without a projector image parts are refused. Set by `main`.
+    pub media: crate::media::Media,
     next_id: AtomicU64,
 }
 
@@ -115,6 +117,7 @@ impl App {
             stream_wait: Duration::from_secs(3),
             metrics: Metrics::default(),
             config: json!({}),
+            media: crate::media::Media::new(None),
             started: now(),
             next_id: AtomicU64::new(0),
         })

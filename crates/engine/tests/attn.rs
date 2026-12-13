@@ -215,6 +215,7 @@ fn attn_vs_reference() {
         sel: a[8],
         part: a[9],
         o: a[10],
+        rope: 0,
     };
     let cache = AttnCache::plain(
         CTX,

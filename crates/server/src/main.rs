@@ -3,6 +3,7 @@
 //!   amd-engine-server [--host 0.0.0.0] [--port 8090] [--ctx 131072 (65536 | 262144 | 524288 | 1048576)] [--kv q8|f16] [--spec 2]
 //!       [--margins 0.5,1[,m3] | --no-margins] [--shortlist 40960] [--idle-unload SECONDS]
 //!       [--round-log FILE] [--suffix auto|K | --no-suffix]
+//!       [--mmproj FILE | --no-mmproj] [--image-max-tokens 2116]
 //!
 //! `--margins` takes three numbers with `--spec 3` (TODO S2). `--suffix K` (TODO C3): a round whose last
 //! K ≥ 3 tokens occurred earlier in the sequence verifies the tokens that followed instead of MTP drafts;
@@ -26,7 +27,8 @@ use std::time::Duration;
 // the abliterated GSQ-RCO IQ3_XXS file (SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF; shard 2 is a
 // symlink to the original GSQ-RCO shard 2, which it leaves unchanged). The original GSQ-RCO file and the
 // UD-IQ4_XS file through AMD_ENGINE_MODEL (TODO V).
-const DEFAULT_MODEL: &str = "models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf";
+const DEFAULT_MODEL: &str =
+    "models/qwen4-gsq/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf";
 
 fn die(msg: String) -> ! {
     eprintln!("amd-engine-server: {msg}");
@@ -141,8 +143,37 @@ fn main() {
     let loaded = Arc::new(AtomicBool::new(false));
     let mut app =
         App::new(&w.model, opt.ctx as usize, tx, loaded.clone()).unwrap_or_else(|e| die(e));
+    // vision (TODO VIS): --mmproj FILE, else an mmproj-*.gguf beside the model; --no-mmproj = text only
+    let mmproj = if std::env::args().any(|a| a == "--no-mmproj") {
+        None
+    } else {
+        arg("--mmproj").map(std::path::PathBuf::from).or_else(|| {
+            let dir = std::path::Path::new(&path).parent()?;
+            std::fs::read_dir(dir)
+                .ok()?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .find(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("mmproj") && n.ends_with(".gguf"))
+                })
+        })
+    };
+    if let Some(p) = &mmproj {
+        eprintln!("vision: {}", p.display());
+    }
+    app.media = server::media::Media::new(mmproj.clone());
+    if let Some(n) = arg("--image-max-tokens") {
+        app.media.max_tokens = n
+            .parse()
+            .ok()
+            .filter(|&n| n >= vision::preprocess::MIN_TOKENS)
+            .unwrap_or_else(|| die("--image-max-tokens: a number of at least 8".into()));
+    }
     let exe = std::env::current_exe().ok();
     app.config = serde_json::json!({
+        "mmproj": mmproj.as_ref().map(|p| p.display().to_string()),
+        "image_max_tokens": app.media.max_tokens,
         "kv": if opt.kv_q8 { "q8_0" } else { "f16" },
         "spec_depth": opt.depth.drafts(),
         "margins": opt.depth.margins(),

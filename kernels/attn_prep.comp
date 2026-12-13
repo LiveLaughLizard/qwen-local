@@ -34,8 +34,22 @@ layout(push_constant, scalar) uniform P {
     F16Buf pooled;  // f16 [block][128]
     float eps;
     float rope_scale;
+    // M-RoPE positions (images, TODO VIS): 0 = the rotation position of a cell is the cell. Otherwise
+    // u32[0] = delta (i32), [1] = first cell of the table, [2] = cells in the table, then (t, y, x) per
+    // table cell; a cell outside the table is text at cell + delta.
+    U32Buf rope;
 } p;
 #include "rope.glsl"
+
+uvec3 rpos(uint cell) {
+    if (uint64_t(p.rope) == 0ul) return uvec3(cell);
+    uint base = p.rope.v[1], n = p.rope.v[2];
+    if (cell - base < n) {
+        uint o = 3u + 3u * (cell - base);
+        return uvec3(p.rope.v[o], p.rope.v[o + 1u], p.rope.v[o + 2u]);
+    }
+    return uvec3(uint(int(cell) + int(p.rope.v[0])));
+}
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 // 0: K/V cache in F16 [cell][2][256]; 1: Q8_0 [cell][2]{f16 d[8]; i8 q[256]} (TODO A8)
 layout(constant_id = 0) const uint KVQ8 = 0;
@@ -86,12 +100,12 @@ void main() {
     uint pos0 = p.step.v[0];
     uint pos = pos0 + col;
     if (g < 16u) {
-        rope_table(pos, p.rope_scale);
+        rope_table3(rpos(pos), p.rope_scale);
         float y = norm_rope(p.qf.v[8192u * col + 512u * g + i], p.qn.v[i], 256u, i);
         p.q.v[4096u * col + 256u * g + i] = y;
     } else if (g < 18u) {
         uint j = g - 16u;
-        rope_table(pos, p.rope_scale);
+        rope_table3(rpos(pos), p.rope_scale);
         float y = norm_rope(p.kf.v[512u * col + 256u * j + i], p.kn.v[i], 256u, i);
         float v = p.vf.v[512u * col + 256u * j + i];
         uint wp = HOT != 0u ? pos % HOT : pos;
@@ -108,7 +122,7 @@ void main() {
         }
     } else if (g < 22u) {
         uint hh = g - 18u;
-        rope_table(pos, p.rope_scale);
+        rope_table3(rpos(pos), p.rope_scale);
         float x = i < 128u ? p.iqf.v[512u * col + 128u * hh + i] : 0.0;
         float gm = i < 128u ? p.iqn.v[i] : 0.0;
         float y = norm_rope(x, gm, 128u, i);
@@ -134,7 +148,7 @@ void main() {
                 for (uint r = 0u; r < 4u; r++) m += float(rv.v[((pc - 3u + r) & 7u) * 128u + i]);
                 m /= 4.0;
             }
-            rope_table(4u * b, p.rope_scale);
+            rope_table3(rpos(4u * b), p.rope_scale);
             float gm = i < 128u ? p.ikn.v[i] : 0.0;
             float y = norm_rope(m, gm, 128u, i);
             if (i < 128u) p.pooled.v[b * 128u + i] = float16_t(y);

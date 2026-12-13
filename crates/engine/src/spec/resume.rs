@@ -13,18 +13,30 @@ pub(super) fn resume(
     prompt: &[u32],
     spec: bool,
     park: usize,
+    resumable: &dyn Fn(usize) -> bool,
 ) -> Result<usize> {
     let np = prompt.len();
+    // The latest place at or before `c` that `at` (a checkpoint lookup) gives and the prompt allows (not
+    // inside an image, TODO VIS).
+    let fit = |at: &dyn Fn(u32) -> Option<u32>, mut c: usize| -> Option<usize> {
+        loop {
+            let r = at(c as u32)? as usize;
+            if resumable(r) {
+                return Some(r);
+            }
+            c = r.checked_sub(1)?;
+        }
+    };
     // Positions whose state can be kept: the common prefix with what the decoder holds, and never the
     // last prompt token (its step produces the first prediction). `r_live` = where the live sequence
     // can be resumed inside it.
     let same = common(prompt, &sess.seq[..sess.fed]).min(np - 1);
     let r_live = if sess.spec != spec {
         0
-    } else if sess.fed > 0 && sess.fed <= same {
+    } else if sess.fed > 0 && sess.fed <= same && resumable(sess.fed) {
         sess.fed
     } else {
-        dec.checkpoint_at(same as u32).map_or(0, |c| c as usize)
+        fit(&|c| dec.checkpoint_at(c), same).unwrap_or(0)
     };
     // The same for the parked sequences: is one of them the better start?
     let best = sess
@@ -32,8 +44,8 @@ pub(super) fn resume(
         .iter()
         .filter(|s| s.spec == spec)
         .filter_map(|s| {
-            let c = common(prompt, &s.seq).min(np - 1) as u32;
-            s.p.checkpoint_at(c).map(|r| (r as usize, s.used))
+            let c = common(prompt, &s.seq).min(np - 1);
+            fit(&|c| s.p.checkpoint_at(c), c).map(|r| (r, s.used))
         })
         .max()
         .filter(|&(r, _)| r >= r_live + SWAP_MIN);

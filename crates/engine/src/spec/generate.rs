@@ -11,6 +11,20 @@ pub fn generate_in(
     dec: &mut Decoder,
     sess: &mut Session,
     prompt: &[u32],
+    rng: Option<&mut Mt19937>,
+    cfg: Config,
+) -> Result<Generated> {
+    generate_media(w, dec, sess, prompt, &[], rng, cfg)
+}
+
+/// [`generate_in`] for a prompt with images (TODO VIS, [`media`]): `images` as [`PromptImage`] says, their
+/// tokens in `prompt` the ids of [`image_ids`]. Needs `cfg.prefill`.
+pub fn generate_media(
+    w: &model::Weights,
+    dec: &mut Decoder,
+    sess: &mut Session,
+    prompt: &[u32],
+    images: &[PromptImage],
     mut rng: Option<&mut Mt19937>,
     mut cfg: Config,
 ) -> Result<Generated> {
@@ -18,118 +32,52 @@ pub fn generate_in(
     assert!(!prompt.is_empty() && cfg.n > 0);
     cfg.depth.check();
     assert!(cfg.params.n_hist as usize <= crate::sample::MAX_HIST);
-    let ple = |seq: &[u32], cur: u32| {
-        let n = seq.len();
-        let prev = [
-            n.checked_sub(1).map(|i| seq[i]),
-            n.checked_sub(2).map(|i| seq[i]),
-        ];
-        model::ple::embedding(w, &model::ple::rows(&w.cfg, cur, prev))
-    };
+    let ple = |seq: &[u32], cur: u32| prompt::ple_row(w, seq, cur);
     let spec = cfg.depth.drafts() > 0;
     let mut st = Stats::default();
     let mut drafts_log = Vec::new();
     let mut first_logits = None;
     let np = prompt.len();
+    let media = Media::new(images, prompt);
+    assert!(
+        images.is_empty() || (cfg.prefill && w.cfg.ple_image == IMG_MODEL_ID),
+        "images need prefill chunks"
+    );
+    // positions are the cells until an image says otherwise (also undoes the last request's table)
+    dec.set_rope(0, 0, &[]);
     // TODO C2 / C3 / C7: request-local suffix index, built over the prompt beside the prompt's GPU work
     let index = cfg.suffix.map(|_| {
         let p = prompt.to_vec();
         std::thread::spawn(move || suffix::SuffixIndex::over(p))
     });
-    let start = resume(dec, sess, &mut st, prompt, spec, cfg.park)?;
+    let start = resume(dec, sess, &mut st, prompt, spec, cfg.park, &|r| {
+        media.resumable(r)
+    })?;
     // whatever is in the context is likely to be produced again: make it draftable
-    for &t in prompt {
+    for &t in prompt.iter().filter(|&&t| t < IMG_ID_BASE) {
         dec.shortlist_add(t);
     }
-    // No prediction is read from a prompt token but the last: no LM head, no sampler. Whole groups of
-    // MAX_COLS tokens go through one quiet window (TODO 7.1: every weight read once per group, columns
-    // bit-identical to steps); the rest, and always the last of them, through quiet steps, which leave
-    // the state committed and the MTP cache level with the sequence for the checkpoint below.
-    let mut pos = start;
-    let mut last_ck = start;
-    // The chunk at `pos`: everything up to the last prompt token, at most PF_MAX. About 74 ms of a chunk
-    // do not depend on its size (expert and dense weight decode, TODO 7.7), so few large chunks beat many
-    // small, and below CHUNK_MIN tokens the quiet windows are cheaper (≈ 2.3 ms per token).
-    const CHUNK_MIN: usize = 40;
-    let chunk_at = |pos: usize| (np - 1).saturating_sub(pos).min(pf_max() as usize);
-    let gather = |pos: usize, n: usize| -> Vec<f32> {
-        (pos..pos + n)
-            .into_par_iter()
-            .flat_map_iter(|i| ple(&prompt[..i], prompt[i]))
-            .collect()
-    };
-    // PLE rows of the next chunk, gathered on the host while the GPU runs the current one
-    let mut ahead: Option<(usize, usize, Vec<f32>)> = None;
     let gone = || {
         cfg.cancel
             .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
     };
-    while pos < np - 1 {
-        if gone() {
-            // Each completed iteration leaves the decoder at pos. Keep the next
-            // token too, as parking a speculative window can need it for catch-up.
-            sess.seq.extend_from_slice(&prompt[..=pos]);
-            sess.fed = pos;
-            sess.spec = spec;
-            sess.np = pos + 1;
-            st.prompt_s = t0.elapsed().as_secs_f64();
-            return Ok(Generated {
-                tokens: Vec::new(),
-                eog: false,
-                stats: st,
-                drafts: drafts_log,
-                first_logits,
-                cancelled: true,
-            });
-        }
-        // Prefill chunks first (TODO 7.1), of any size (7.7). A chunk with MTP cells needs the hidden
-        // row of the position before it: after a window (a resumed sequence) one quiet step comes first.
-        let left = np - 1 - pos;
-        let chunk = chunk_at(pos);
-        let want_chunk =
-            cfg.prefill && chunk >= CHUNK_MIN && dec.prefill_fits(pos as u32, chunk as u32);
-        if want_chunk && (!spec || dec.prefill_ready(pos as u32)) {
-            let ples = match ahead.take() {
-                Some((p, n, v)) if p == pos && n == chunk => v,
-                _ => gather(pos, chunk),
-            };
-            let next = (pos + chunk, chunk_at(pos + chunk));
-            let (r, v) = std::thread::scope(|s| {
-                let h = (next.1 >= CHUNK_MIN).then(|| s.spawn(|| gather(next.0, next.1)));
-                let r = dec.prefill(&prompt[pos..pos + chunk], pos as u32, &ples, spec);
-                (r, h.map(|h| h.join().unwrap()))
-            });
-            r?;
-            ahead = v.map(|v| (next.0, next.1, v));
-            pos += chunk;
-            if cfg.ckpt_every > 0 && pos < np - 1 && pos - last_ck >= cfg.ckpt_every {
-                checkpoint(dec, &mut st, pos, None, np - 1)?;
-                last_ck = pos;
-            }
-            continue;
-        }
-        if spec {
-            dec.draft(prompt[pos], pos as u32, 0)?;
-        }
-        if cfg.prompt_window && !want_chunk && left > MAX_COLS {
-            let mut ples = Vec::with_capacity(MAX_COLS * 2048);
-            for i in pos..pos + MAX_COLS {
-                ples.extend(ple(&prompt[..i], prompt[i]));
-            }
-            dec.window_quiet(&prompt[pos..pos + MAX_COLS], pos as u32, &ples)?;
-            dec.accept(MAX_COLS as u32);
-            pos += MAX_COLS;
-        } else {
-            dec.step_quiet(prompt[pos], pos as u32, &ple(&prompt[..pos], prompt[pos]))?;
-            pos += 1;
-        }
-        if cfg.ckpt_every > 0 && pos < np - 1 && pos - last_ck >= cfg.ckpt_every {
-            checkpoint(dec, &mut st, pos, spec.then(|| prompt[pos]), np - 1)?;
-            last_ck = pos;
-        }
+    if !prompt::feed(
+        w, dec, sess, &mut st, prompt, &media, start, spec, &cfg, &gone,
+    )? {
+        st.prompt_s = t0.elapsed().as_secs_f64();
+        return Ok(Generated {
+            tokens: Vec::new(),
+            eog: false,
+            stats: st,
+            drafts: drafts_log,
+            first_logits,
+            cancelled: true,
+        });
     }
     // The next request's history will differ from this sequence somewhere after the prompt: keep the
     // state of this point (unless the request resumed exactly here from a checkpoint).
+    // from here on only text: the last prompt cells and what follows
+    media.set_rope(dec, np - 1, np);
     if dec.checkpoint_at(np as u32 - 1) != Some(np as u32 - 1) {
         checkpoint(dec, &mut st, np - 1, spec.then(|| prompt[np - 1]), np - 1)?;
     }
@@ -241,7 +189,16 @@ pub fn generate_in(
             index.feed(&seq[index.len()..]);
             let kmin = pol.min_k[region as usize]?;
             let cap = (MAX_COLS - 1).min(left - 1).min(room - 1);
-            index.propose(cap).filter(|p| p.k >= kmin)
+            index
+                .propose(cap)
+                .filter(|p| p.k >= kmin)
+                // an image token is no draft
+                .map(|mut p| {
+                    let n = p.tokens.iter().take_while(|&&t| t < IMG_ID_BASE).count();
+                    p.tokens.truncate(n);
+                    p
+                })
+                .filter(|p| !p.tokens.is_empty())
         });
         let source = match proposal {
             Some(_) => DraftSource::Suffix,

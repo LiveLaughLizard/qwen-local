@@ -63,6 +63,7 @@ impl<'g> Decoder<'g> {
                 step: pf.pstep.addr,
                 emb: self.ple.emb,
                 res: a.res,
+                img: pf.img.addr,
             },
         );
         r.barrier();
@@ -112,11 +113,16 @@ impl<'g> Decoder<'g> {
     ///
     /// `mtp`: also write the MTP cache cells of the chunk's positions, so that [`Decoder::draft`] can
     /// follow; needs [`Decoder::prefill_ready`]. Without it the MTP cache is left behind (plain decoding).
+    ///
+    /// Images (TODO VIS): a token word [`IMG_TOKEN`]` | k` takes row k of `imgs` (2048 floats per row) as
+    /// its embedding, in the trunk and as an MTP input; its PLE row is the image token's. Their rotation
+    /// positions come from [`Decoder::set_rope`].
     pub fn prefill(
         &mut self,
         toks: &[u32],
         pos: u32,
         ples: &[f32],
+        imgs: &[f32],
         mtp: bool,
     ) -> Result<Option<gpu::Timings>> {
         assert!(
@@ -135,6 +141,12 @@ impl<'g> Decoder<'g> {
             "chunk beyond the context"
         );
         assert_eq!(ples.len(), toks.len() * 2048);
+        assert!(imgs.len().is_multiple_of(2048) && imgs.len() <= pf_max() as usize * 2048);
+        let n_img = (imgs.len() / 2048) as u32;
+        assert!(
+            toks.iter().all(|&t| t < IMG_TOKEN || t - IMG_TOKEN < n_img),
+            "image token word without its embedding row"
+        );
         assert_eq!(self.awaiting, 0, "accept() the last window first");
         self.flush()?;
         self.tier_before(tier::TRUNK, pos, n)?;
@@ -170,6 +182,13 @@ impl<'g> Decoder<'g> {
                 std::slice::from_raw_parts(ples.as_ptr() as *const u8, ples.len() * 4)
             });
             e[ples.len() * 4..n as usize * 2048 * 4].fill(0);
+            if !imgs.is_empty() {
+                let g = unsafe { pf.img.bytes_mut() };
+                // SAFETY: plain f32 → bytes
+                g[..imgs.len() * 4].copy_from_slice(unsafe {
+                    std::slice::from_raw_parts(imgs.as_ptr() as *const u8, imgs.len() * 4)
+                });
+            }
         }
         let run = self
             .record_prefill(&pf, n, nr, pos, mtp)
@@ -248,5 +267,32 @@ impl<'g> Decoder<'g> {
     /// Device bytes of the prefill scratch (0 before the first chunk).
     pub fn prefill_bytes(&self) -> u64 {
         self.pf.as_ref().map_or(0, |p| p.bytes().0)
+    }
+}
+
+impl Decoder<'_> {
+    /// The prefill scratch, lent for other GPU work between requests (the vision encoder, TODO VIS):
+    /// allocated if it is not yet. The decoder keeps nothing in it between requests but the hidden row of
+    /// a sequence that ended in a prefill chunk (a cancelled prompt): that row moves to where a step
+    /// leaves it first.
+    pub fn lend_scratch(&mut self) -> Result<&Buffer> {
+        self.prefill_alloc()?;
+        if let HSrc::Chunk { next } = self.h_src {
+            let pf = self.pf.as_ref().unwrap();
+            let src = self.pf_last.1 + (self.pf_last.0 as u64 - 1) * 8192 * 4 - pf.buf.addr;
+            let sc = &self.scratch.buffer;
+            let dst = self
+                .res_final
+                .checked_sub(sc.addr)
+                .filter(|_| self.res_final != 0);
+            match dst {
+                Some(d) => {
+                    self.gpu.once(|r| r.copy(&pf.buf, src, sc, d, 8192 * 4))?;
+                    self.h_src = HSrc::Plain { next };
+                }
+                None => self.h_src = HSrc::Lost,
+            }
+        }
+        Ok(&self.pf.as_ref().unwrap().buf)
     }
 }

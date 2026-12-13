@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 engine = { path = "../engine" }
+vision = { path = "../vision" }
 gpu = { path = "../gpu" }
 model = { path = "../model" }
 tokenizer = { path = "../tokenizer" }

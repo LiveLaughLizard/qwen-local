@@ -45,7 +45,7 @@ fn scenario(dec: &mut Decoder, w: &model::Weights, ids: &[u32]) -> Vec<(String, 
             let mut pos = 0;
             while pos < toks.len() {
                 let n = (toks.len() - pos).min(pf_max() as usize);
-                dec.prefill(&toks[pos..pos + n], pos as u32, &pl(pos, n), mtp)
+                dec.prefill(&toks[pos..pos + n], pos as u32, &pl(pos, n), &[], mtp)
                     .unwrap();
                 pos += n;
             }
@@ -117,6 +117,7 @@ fn scenario(dec: &mut Decoder, w: &model::Weights, ids: &[u32]) -> Vec<(String, 
                 &ids[from + at..from + at + k],
                 (from + at) as u32,
                 &pl(at, k),
+                &[],
                 false,
             )
             .unwrap();

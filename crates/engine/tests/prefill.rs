@@ -98,7 +98,7 @@ fn prefill_layers() {
         for pos in 0..p0 {
             dec.step_quiet(c.ids[pos], pos as u32, &c.ple(pos)).unwrap();
         }
-        dec.prefill(&c.ids[p0..], p0 as u32, &c.ples(p0, n), false)
+        dec.prefill(&c.ids[p0..], p0 as u32, &c.ples(p0, n), &[], false)
             .unwrap();
         let mut e: Vec<(f64, usize)> = (0..n)
             .map(|t| {
@@ -209,8 +209,14 @@ fn prefill_vs_steps() {
     let mut pos = 0;
     while pos < np {
         let n = if np - pos >= chunk { chunk } else { 64 };
-        dec.prefill(&c.ids[pos..pos + n], pos as u32, &c.ples(pos, n), false)
-            .unwrap();
+        dec.prefill(
+            &c.ids[pos..pos + n],
+            pos as u32,
+            &c.ples(pos, n),
+            &[],
+            false,
+        )
+        .unwrap();
         pos += n;
     }
     let t_pf = t0.elapsed().as_secs_f64();
@@ -421,7 +427,7 @@ fn prefill_profile() {
             kv_q8,
         )?;
         dec.prefill_alloc()?;
-        dec.prefill(&c.ids[..cn], 0, &c.ples(0, cn), mtp == 1)?;
+        dec.prefill(&c.ids[..cn], 0, &c.ples(0, cn), &[], mtp == 1)?;
         for (profile, samples) in [("wall", &wall_samples), ("gpu", &gpu_samples)] {
             dec.reset()?;
             for ch in 0..=*samples.last().unwrap() {
@@ -432,7 +438,7 @@ fn prefill_profile() {
                 let ples = c.ples(pos, cn);
                 let ple_ms = t0.elapsed().as_secs_f64() * 1e3;
                 let t0 = std::time::Instant::now();
-                let tm = dec.prefill(&c.ids[pos..pos + cn], pos as u32, &ples, mtp == 1)?;
+                let tm = dec.prefill(&c.ids[pos..pos + cn], pos as u32, &ples, &[], mtp == 1)?;
                 let wall_ms = t0.elapsed().as_secs_f64() * 1e3;
                 if !sampled {
                     continue;
@@ -547,7 +553,7 @@ fn prefill_mtp() {
             left.min(64)
         };
         assert!(dec.prefill_ready(pos as u32));
-        dec.prefill(&c.ids[pos..pos + n], pos as u32, &c.ples(pos, n), true)
+        dec.prefill(&c.ids[pos..pos + n], pos as u32, &c.ples(pos, n), &[], true)
             .unwrap();
         pos += n;
     }
@@ -612,8 +618,14 @@ fn prefill_attn_wmma() {
         let mut rows = Vec::new();
         for ch in 0..6 {
             let pos = 512 * ch;
-            dec.prefill(&c.ids[pos..pos + 512], pos as u32, &c.ples(pos, 512), false)
-                .unwrap();
+            dec.prefill(
+                &c.ids[pos..pos + 512],
+                pos as u32,
+                &c.ples(pos, 512),
+                &[],
+                false,
+            )
+            .unwrap();
             if ch == 0 || ch == 5 {
                 for t in 0..512 {
                     rows.push(dec.prefill_residual(t).unwrap());
@@ -684,7 +696,7 @@ fn prefill_pad() {
         let (mut pos, mut rows) = (0usize, Vec::new());
         for &n in chunks {
             assert!(dec.prefill_fits(pos as u32, n as u32) && dec.prefill_ready(pos as u32));
-            dec.prefill(&c.ids[pos..pos + n], pos as u32, &c.ples(pos, n), true)
+            dec.prefill(&c.ids[pos..pos + n], pos as u32, &c.ples(pos, n), &[], true)
                 .unwrap();
             for t in (0..n).filter(|t| (pos + t) % 7 == 0 || t + 1 == n) {
                 let r = dec.prefill_residual(t as u32).unwrap();
@@ -835,8 +847,14 @@ fn vs_llama() {
         while pos < first {
             if prefill {
                 let n = (first - pos).min(1024);
-                dec.prefill(&c.ids[pos..pos + n], pos as u32, &c.ples(pos, n), false)
-                    .unwrap();
+                dec.prefill(
+                    &c.ids[pos..pos + n],
+                    pos as u32,
+                    &c.ples(pos, n),
+                    &[],
+                    false,
+                )
+                .unwrap();
                 pos += n;
             } else {
                 dec.step_quiet(c.ids[pos], pos as u32, &c.ple(pos)).unwrap();
@@ -955,8 +973,14 @@ fn vs_llama_dump() {
         while pos < first {
             if prefill {
                 let n = (first - pos).min(engine::decode::pf_max() as usize);
-                dec.prefill(&c.ids[pos..pos + n], pos as u32, &c.ples(pos, n), false)
-                    .unwrap();
+                dec.prefill(
+                    &c.ids[pos..pos + n],
+                    pos as u32,
+                    &c.ples(pos, n),
+                    &[],
+                    false,
+                )
+                .unwrap();
                 pos += n;
             } else {
                 dec.step_quiet(c.ids[pos], pos as u32, &c.ple(pos)).unwrap();

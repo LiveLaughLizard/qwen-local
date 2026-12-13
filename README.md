@@ -86,6 +86,12 @@ Useful server flags (all in the header of `crates/server/src/main.rs`):
 | `--ctx 65536 \| 131072 \| 262144` | context size |
 | `--spec 0…3` | speculation depth with the model's own MTP block (default 2) |
 | `--idle-unload SECONDS` | free the card after this long without a request |
+| `--mmproj FILE` \| `--no-mmproj` | vision projector (default: an `mmproj-*.gguf` next to the model) |
+| `--image-max-tokens N` | token budget per image (default 2116) |
+
+Images: send `image_url` parts with `data:` URLs (base64 JPEG, PNG, WebP, GIF or BMP), as with the OpenAI
+API. The vision encoder runs on the GPU in the idle prefill scratch (a 1080p screenshot ≈ 3 s, a 640×480
+photo ≈ 0.2 s) and needs the projector from the model's repo, e.g. `mmproj-Qwen4-35B-A3B-BF16.gguf`.
 
 ### Before the first run
 

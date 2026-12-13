@@ -18,17 +18,20 @@ layout(push_constant, scalar) uniform P {
     uint pad;
     F32Buf first_h;
     H16 cat_lo;
+    F32Buf img;     // f32[k][2048] image embeddings, for token words 0x80000000 | k (TODO VIS)
 } p;
 #include "mtp_input.glsl"
 void main() {
     uint s = gl_WorkGroupID.x, token = gl_WorkGroupID.y, t = gl_LocalInvocationIndex;
-    uint64_t row = emb_row(uint64_t(p.emb), p.tok.v[token]);
+    uint tk = p.tok.v[token];
+    bool image = tk >= 0x80000000u;
+    uint64_t row = image ? uint64_t(p.img) + uint64_t(tk & 0x7fffffffu) * 8192ul : emb_row(uint64_t(p.emb), tk);
     F32Buf h = token == 0u ? p.first_h : F32Buf(uint64_t(p.h) + uint64_t(token - 1u) * 32768ul);
     float e[8], hv[8];
     float se = 0.0, sh = 0.0;
     [[unroll]] for (uint j = 0u; j < 8u; j++) {
         uint i = t + 256u * j;
-        e[j] = emb_at(row, i);
+        e[j] = image ? F32Buf(row).v[i] : emb_at(row, i);
         hv[j] = h.v[2048u * s + i];
         se += e[j] * e[j];
         sh += hv[j] * hv[j];

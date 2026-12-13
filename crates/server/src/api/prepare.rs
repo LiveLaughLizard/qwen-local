@@ -16,6 +16,8 @@ pub struct Prepared {
     pub tools: Option<ToolTypes>,
     /// A forced tool call: the prompt ends in `<tool_call>` + this text.
     pub call_seed: Option<String>,
+    /// Images of the prompt (TODO VIS): their tokens are in `ids`.
+    pub images: Vec<crate::media::Slot>,
 }
 
 /// Renders the chat template for `req` (`messages`, `tools`, `reasoning_effort`) and tokenizes it.
@@ -40,14 +42,33 @@ pub fn prepare(app: &App, req: &Value) -> Result<Prepared, ApiError> {
             ));
         }
         if let Some(parts) = m.get("content").and_then(Value::as_array)
-            && let Some(p) = parts
-                .iter()
-                .find(|p| p.get("type").and_then(Value::as_str) != Some("text"))
+            && let Some(p) = parts.iter().find(|p| {
+                !matches!(
+                    p.get("type").and_then(Value::as_str),
+                    Some("text" | "image_url")
+                )
+            })
         {
             return Err(ApiError::bad(format!(
-                "only text content is supported (got a part of type {})",
+                "only text and image_url content is supported (got a part of type {})",
                 p.get("type").unwrap_or(&Value::Null)
             )));
+        }
+    }
+    // images in the order the template renders them (TODO VIS): message by message, part by part
+    let mut encoded = Vec::new();
+    for p in msgs
+        .iter()
+        .filter_map(|m| m.get("content").and_then(Value::as_array))
+        .flatten()
+    {
+        if p.get("type").and_then(Value::as_str) == Some("image_url") {
+            let url = p
+                .pointer("/image_url/url")
+                .or_else(|| p.get("image_url"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| ApiError::bad("image_url part without a url"))?;
+            encoded.push(app.media.prepare(url).map_err(ApiError::bad)?);
         }
     }
     // `chat_template_kwargs.enable_thinking: false` (llama-server's switch; Qwen Code sends it with
@@ -161,10 +182,20 @@ pub fn prepare(app: &App, req: &Value) -> Result<Prepared, ApiError> {
         prompt.push_str(&seed);
         call_seed = Some(seed);
     }
-    let ids = app.tok.encode(&prompt, true);
+    let mut ids = app.tok.encode(&prompt, true);
+    let images = if encoded.is_empty() {
+        Vec::new()
+    } else {
+        let pad = app
+            .tok
+            .token_id("<|image_pad|>")
+            .ok_or_else(|| ApiError::bad("no <|image_pad|> token"))?;
+        crate::media::expand(&mut ids, pad, &encoded).map_err(ApiError::bad)?
+    };
     Ok(Prepared {
         prompt,
         ids,
+        images,
         thinking,
         think_mode,
         continues,

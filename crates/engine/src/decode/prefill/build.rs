@@ -261,6 +261,7 @@ impl Prefill {
             exact: std::env::var("PF_EXACT").is_ok_and(|v| v == "1"),
             pstep: gpu.buffer(Heap::Bar, pstep_bytes)?,
             ple_emb: gpu.buffer(Heap::Bar, ple_bytes)?,
+            img: gpu.buffer(Heap::Bar, u64::from(pf_max()) * 2048 * 4)?,
             a,
         })
     }
@@ -301,11 +302,15 @@ impl Prefill {
         }
         gpu.free(self.buf);
         gpu.free(self.pstep);
+        gpu.free(self.img);
         gpu.free(self.ple_emb);
     }
 
     /// Bytes of device memory the prefill scratch takes: (scratch, step + PLE rows in the BAR).
     pub(in crate::decode) fn bytes(&self) -> (u64, u64) {
-        (self.buf.size, self.pstep.size + self.ple_emb.size)
+        (
+            self.buf.size,
+            self.pstep.size + self.ple_emb.size + self.img.size,
+        )
     }
 }

@@ -208,6 +208,78 @@ The block layouts and grids are ported from ggml `ggml-quants.c` / `ggml-common.
 
 ---
 
+## VIS — Vision (from 2026-12-12, user's request)
+
+Images through `/v1/chat/completions` (`image_url` parts, `data:` URLs). The projector is
+`~/models/qwen4-gsq/mmproj-Qwen4-35B-A3B-BF16.gguf` (ISTA-DASLab's repo, the same file Unsloth ships; the
+abliteration touches only the language weights). Reference: llama.cpp master, CPU build in
+`~/llama.cpp-qwen4/build-cpu` with two local tools, `tools/amd-ref/vision-ref.cpp` (embeddings and graph
+dumps of a raw RGB image) and `vision-gen.cpp` (greedy continuation of a rendered prompt with one image);
+`tools/vision-refs.sh` writes `data/vision/` (ignored by git).
+
+- [x] VIS1 `host` CPU encoder, crate `vision`: Pillow-exact bicubic smart resize (ported from mtmd, MIT),
+  patch conv (both temporal kernels summed), 48×48 position grid resized bilinear with align corners,
+  27 pre-LN blocks with 2-D vision RoPE, merger. Against llama.cpp (`crates/vision/tests/parity.rs`):
+  per-token cosine mean 0.99990–0.99998 at 12–2,067 tokens; a few edge tokens lower (worst 0.979 at 682
+  tokens). llama.cpp's own flash-attention and plain paths differ by a worst-token 0.998: it rounds GELU
+  through an f16 table and keeps K / V in f16. CPU speed 68 s for 682 tokens: only the fallback.
+- [x] VIS2 `card` Engine: image tokens in prefill chunks. Token word `0x80000000 | k` = row k of the
+  chunk's image embeddings (`embed.comp`, `mtp_in.comp`, `pf_mtp_in.comp`); M-RoPE positions from a BAR
+  table (`Decoder::set_rope`, `attn_prep.comp`: cells with explicit (t, y, x), others text at
+  cell + delta, the indexer block at the position of its first cell); PLE hashes them as `<|image_pad|>`
+  (248056). Text-only runs keep the table empty: positions bit-identical to before (`attn_vs_reference`
+  on the GSQ file: worst rel-L2 1.5e-4 pool, 0 selection swaps). Generation loop (`spec/media.rs`):
+  image prompt ids ≥ 0x40000000 from the image's hash (prefix reuse tells images apart), a chunk with
+  image tokens is taken at any size, a sequence never resumes inside an image, suffix drafts stop at
+  image ids, penalty history sees the image token.
+- [x] VIS3 `card` Server: `image_url` parts, `--mmproj` (default: an `mmproj-*.gguf` beside the model),
+  `--no-mmproj`, `--image-max-tokens` (default 2116 = 46²); encodings kept by content hash (16).
+  End to end against llama.cpp on its `test-1.jpeg` at 256 tokens: the same 16 greedy tokens; at the
+  default 300 tokens the same first token (the JPEG decoders differ: `image` vs Wuffs). Multi-turn reuse:
+  290 of 317 prompt tokens taken from the live sequence, image included.
+- [x] VIS4 `card` GPU encoder (`engine::vit`): weights as f16 GEMM tiles in host memory (890 MB, copied
+  per layer into a staging region), activations in the decoder's prefill scratch (idle between requests;
+  `Decoder::lend_scratch`), prefill GEMM + `vit_ln`, `vit_post`, `vit_qkv`, `vit_attn` (f32 online
+  softmax). GEMM inputs rounded to BF16 as ggml rounds them: without it a few tokens of a real photo
+  drift (worst 0.62 against the CPU encoder; with it 0.956, and the CPU encoder itself is at 0.88 against
+  llama.cpp there). `crates/engine/tests/vit.rs`: mean 0.99994–0.99998 against llama.cpp on the synthetic
+  images. Speed (warm, 7900 XT): 300 tokens 0.20–0.23 s, 682 tokens 0.52 s, 2,067 tokens 3.16 s (CPU:
+  ≈ 580 s). Scratch 66–330 MB, inside the 340 MB prefill scratch; a larger image falls back to the CPU.
+- [ ] VIS5 `card` `vit_attn` on WMMA: at 8,268 patches the scalar f32 attention is most of the 3.2 s
+  (≈ 8.5 TFLOP per image). Gate: `vit_gpu_vs_references`.
+- [ ] VIS6 `card` A vision quality gate: N images × questions, greedy answers against llama.cpp
+  (`amd-vision-gen`), first-token agreement and KL on the first answer token.
+- [ ] VIS7 `host` Images in `/apply-template`-style continuation of the last assistant message, video,
+  `http(s)` image URLs: refused today with a 400.
+
+---
+
+## BA — Basalt review (2026-12-12, read-only; nothing built)
+
+Basalt (`~/basalt`, MIT, a78b3bc) is CUDA/Blackwell only; its "2.6× Strata" is a Qwen3.8-Flash-Next IQ3_XXS
+claim on a 5090 + 5060 Ti, and its Qwen4 numbers come from NVFP4 / MXFP8 packs on tensor cores. What could
+carry over to this card, ranked by expected decode gain (estimates, unmeasured):
+
+- [ ] BA1 `card` int8 activations (q8_1) and integer dot products (`GL_EXT_integer_dot_product`,
+  `v_dot4_i32_iu8`) for the IQ-grid routed experts (= open K9; Basalt `iq_kernels_vecdot.cuh:204-228`).
+  Routed experts are 0.596 GB in 2.2 ms (instruction-bound, V11). Estimate +5–9 % decode. Numerics
+  change: q91b + KL gate. Check the Vulkan feature bit first.
+- [ ] BA2 `card` MTP attention over the last 32,768 cells only (Basalt `--mtp-window`): target bit-exact,
+  acceptance may move; +1–3 % at ≥ 64K depth.
+- [ ] BA3 `card` Stop the draft chain on the device (indirect dispatch with a count written by the draft
+  step); bit-exact, ≈ +1–1.5 %.
+- [ ] BA4 `card` Lossy screen of the Q6_K head (2-bit copy, exact rescore of the best 4); ≈ +3 %, +140 MB,
+  KL gate.
+- Not for us: relaxed drafting (changes the distribution: breaks the rule "speculation never changes the
+  target distribution"; the user's call), DFlash2 / DMTP block drafters (external weights, 8-column
+  windows cost 18.5 ms here, C5), NVFP4 / TMA / clusters / PDL, expert tiering (all experts in VRAM).
+
+"Looped" Qwen4-35B-A3B (2026-12-04 … 12-07, several community variants) re-runs middle layers 2–3× per
+token for quality, not speed (1.7–1.8× slower decode at 3 passes); the controlled re-test of 12-07 found
+82.6 % against 82.0 % over 8 benchmarks. Not built.
+
+---
+
 ## L — Loose ends (before any speed work)
 
 - [x] L1 `card` **GPU gates for a316a66** — no GPU run of that commit is on record. Shared expert unpack:
@@ -2073,7 +2145,7 @@ costs ≈ 1.1e-2 mean KL against the float oracle; F16 does not fit at 131072).
 - Parked, keep in mind (user, 2026-12-07): the GPU resets of `spec_equals_plain` next to the desktop (L10;
   5 desktop runs: 3 resets, 2 passes; 0 of 2 console runs; 2026-12-08 C6: 2 more desktop passes). The test stays console-only by default, the dump
   saver stays enabled; the narrowing steps are in `TODO-history.md` (end of Phase 7). Reopen on the next reset.
-- Later: vision (mmproj encoder, image tokens); PM4 replay; wave64, persistent kernel, int8 KV with
+- Later: PM4 replay; wave64, persistent kernel, int8 KV with
   rotation, the desktop on the iGPU; the 12 open spec questions of `research/01` §16.1.
 - [ ] X1 **Optional — prefill speedup toward 3,500 tok/s.** Run this when prefill work is picked up again.
   The 2026-12-07 cold-prefix rebaseline measured 2,204 tok/s at 19,505 tokens and 1,996 tok/s at
@@ -2250,3 +2322,5 @@ costs ≈ 1.1e-2 mean KL against the float oracle; F16 does not fit at 131072).
 | 2026-12-08 | Indexer above 131072 (Q2, Q6, Q7) belongs to section Q; K/V compression closed | split with section T; Q8: selection is spread over depth but sticky in time (LRU of 2× the selection hits 93–95 % at 9K depth), cells compress by ≤ 6 % |
 | 2026-12-08 | `attn_score` stays the default; `attn_topk_wide` needs a multi-workgroup form before any context above 131072 is fast | Q6: one column already scans at the roof, the window gains nothing measurable at ≤ 64K depth; Q7: 115–850 µs per dispatch at 65K–262K blocks |
 | 2026-12-08 | Top-k above 131072 = a top-k per slice of 32,768 blocks + a merge | Q7: exact in 392 cases, 23–27 µs per layer at 65K–262K blocks against 115–850 for one workgroup |
+| 2026-12-12 | Vision built (VIS1–VIS4): GPU encoder in the idle prefill scratch, CPU fallback; GEMM inputs rounded to BF16 like ggml | user: "build vision"; a real photo drifts on a few tokens without the rounding |
+| 2026-12-12 | Basalt reviewed (BA): int8 expert dots first; relaxed drafting and external block drafters not taken; looped Qwen4 not built | user: "take any performance optimizations out of basalt"; looping costs speed for +0.6 pp in the controlled re-test |

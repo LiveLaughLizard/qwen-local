@@ -38,3 +38,20 @@ void rope_table(uint pos, float scale) {
     }
     barrier();
 }
+
+// Interleaved M-RoPE (research/01 §6.2): pair m rotates by the position of its axis, t for m % 3 == 0,
+// y for m % 3 == 1, x for m % 3 == 2 (sections [11, 11, 10]: every pair m < 32 has an axis), each on
+// the same f32 ladder p · s^m as `rope_table`. Text positions are (p, p, p), which is `rope_table(p)`.
+void rope_table3(uvec3 pos, float scale) {
+    uint m = gl_LocalInvocationIndex;
+    if (m < 32u) {
+        uint a = m % 3u;
+        float th = float(a == 0u ? pos.x : (a == 1u ? pos.y : pos.z));
+        for (uint i = 0u; i < m; i++) th *= scale;
+        float s, c;
+        sincos_f64(th, s, c);
+        rope_c[m] = c;
+        rope_s[m] = s;
+    }
+    barrier();
+}

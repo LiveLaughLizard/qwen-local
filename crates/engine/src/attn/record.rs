@@ -318,8 +318,6 @@ impl AttnKernels {
                 &Batch::cols(cols, 2048, rows),
             )
         };
-        // same expression as `reference::ops::rope_cache` (n_rot = 64)
-        let rope_scale = rope_base.powf(-2.0 / 64.0);
         proj(r, &w.q, 8192, s.qf);
         proj(r, &w.k, 512, s.kf);
         proj(r, &w.v, 512, s.vf);
@@ -347,7 +345,9 @@ impl AttnKernels {
                 ring: cache.ring(),
                 pooled: cache.pooled(),
                 eps,
-                rope_scale,
+                // same expression as `reference::ops::rope_cache` (n_rot = 64)
+                rope_scale: rope_base.powf(-2.0 / 64.0),
+                rope: s.rope,
             },
         );
         r.barrier();

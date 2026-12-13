@@ -56,6 +56,7 @@ impl<'g> Decoder<'g> {
                     pad: 0,
                     first_h,
                     cat_lo: if g.split { s.cat16_lo } else { 0 },
+                    img: pf.img.addr,
                 },
             );
         } else {
@@ -78,6 +79,7 @@ impl<'g> Decoder<'g> {
                         pad: 0,
                         first_h: 0,
                         cat_lo: 0,
+                        img: pf.img.addr,
                     },
                 );
             }
@@ -156,6 +158,7 @@ impl<'g> Decoder<'g> {
                 pooled: m.cache.pooled(),
                 eps: self.eps,
                 rope_scale: self.rope_base.powf(-2.0 / 64.0),
+                rope: self.rope.addr,
             },
         );
     }

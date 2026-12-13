@@ -38,6 +38,7 @@ impl Scratch {
             sel: a(ab[8])?,
             part: a(ab[9])?,
             o: a(ab[10])?,
+            rope: 0,
         };
         let mb = MoeScratch::BYTES;
         let moe = MoeScratch {
