@@ -6,10 +6,10 @@
 #   make build          build the server and CLI
 #
 # Overrides: make serve-256k PORT=8091 MODEL=/path/to/shard-00001.gguf HOST=127.0.0.1
-# The server has no authentication: keep HOST on 127.0.0.1. Stop it with Ctrl+C.
+# The server has no authentication and listens on all interfaces: HOST=127.0.0.1 keeps it local. Stop it with Ctrl+C.
 
 PORT  ?= 8090
-HOST  ?= 127.0.0.1
+HOST  ?= 0.0.0.0
 MODEL ?=
 SERVER := target/release/amd-engine-server
 # the model path, when given (the server defaults to ~/models/qwen4-gsq/…IQ3_XXS-abliterated-00001-of-00002.gguf;

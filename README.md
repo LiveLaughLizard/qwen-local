@@ -76,8 +76,8 @@ curl http://127.0.0.1:8090/v1/chat/completions -H 'Content-Type: application/jso
 ```
 
 Endpoints: `/v1/chat/completions` (streaming and tool calls), `/v1/models`, `/tokenize`,
-`/apply-template`, `/metrics`. One request at a time. There is no authentication: keep it on
-`127.0.0.1`.
+`/apply-template`, `/metrics`. One request at a time. It listens on `0.0.0.0` (all interfaces) by default and has no authentication: pass `--host 127.0.0.1` to keep it local,
+or firewall the port.
 
 Useful server flags (all in the header of `crates/server/src/main.rs`):
 

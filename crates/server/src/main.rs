@@ -1,6 +1,6 @@
 //! amd-engine-server: the engine behind an OpenAI-compatible endpoint.
 //!
-//!   amd-engine-server [--host 127.0.0.1] [--port 8090] [--ctx 131072 (65536 | 262144 | 524288 | 1048576)] [--kv q8|f16] [--spec 2]
+//!   amd-engine-server [--host 0.0.0.0] [--port 8090] [--ctx 131072 (65536 | 262144 | 524288 | 1048576)] [--kv q8|f16] [--spec 2]
 //!       [--margins 0.5,1[,m3] | --no-margins] [--shortlist 40960] [--idle-unload SECONDS]
 //!       [--round-log FILE] [--suffix auto|K | --no-suffix]
 //!
@@ -108,7 +108,7 @@ fn main() {
     opt.round_log = arg("--round-log").map(std::path::PathBuf::from);
     let addr = format!(
         "{}:{}",
-        parsed("--host", "127.0.0.1"),
+        parsed("--host", "0.0.0.0"),
         parsed("--port", "8090")
     );
 
