@@ -1,0 +1,21 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "glimmer_attention.glsl"
+layout(local_size_x=32) in;
+void main(){
+    uint h=gl_WorkGroupID.x, col=gl_WorkGroupID.y, lane=gl_LocalInvocationIndex;
+    uint n=(p.pos.v[0]+col)/TILE+1;
+    float hi=-1e30,den=0;
+    vec4 acc=vec4(0);
+    for(uint s=0;s<n;s++){
+        uint off=part_offset(col,h,s);
+        float score=p.parts.v[off+128], m=max(hi,score);
+        float a=exp(hi-m), b=exp(score-m);
+        vec4 x;
+        for(uint j=0;j<4;j++) x[j]=p.parts.v[off+4*lane+j];
+        acc=acc*a+b*x;
+        den=den*a+b*p.parts.v[off+129];
+        hi=m;
+    }
+    gated(col,h*128+4*lane,acc/den);
+}

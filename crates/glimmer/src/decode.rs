@@ -1,4 +1,4 @@
-//! Single-token Vulkan graph for the Unsloth Muse Glimmer 1.5 UD-Q4_K_XL file.
+//! Single-token and batched Vulkan graphs for the Unsloth Muse Glimmer 1.5 UD-Q4_K_XL file.
 use crate::Result;
 use engine::{matvec::MvArgs, weights};
 use gguf::{GgmlType, Model};
@@ -12,13 +12,29 @@ const LAYERS: usize = 52;
 fn local(i: usize) -> bool {
     i % 4 != 3
 }
-fn capacity(i: usize, ctx: u32) -> u32 {
-    if local(i) { ctx.min(WINDOW) } else { ctx }
-}
-pub fn cache_bytes(ctx: u32) -> u64 {
-    (0..LAYERS).map(|i| capacity(i, ctx) as u64 * 1024).sum()
+pub const MAX_CTX: u32 = 524288;
+pub const BATCH: usize = 4;
+const SCRATCH: u64 = 12 << 20;
+pub fn q8(ctx: u32) -> bool {
+    ctx > 131072
 }
 
+// Three spare ring positions protect the oldest visible keys of the
+// first query when four new K/V pairs are written before attention.
+fn capacity(i: usize, ctx: u32) -> u32 {
+    if local(i) {
+        ctx.min(WINDOW + BATCH as u32 - 1)
+    } else {
+        ctx
+    }
+}
+fn layer_bytes(i: usize, ctx: u32) -> u64 {
+    let stride = if !local(i) && q8(ctx) { 544 } else { 1024 };
+    capacity(i, ctx) as u64 * stride
+}
+pub fn cache_bytes(ctx: u32) -> u64 {
+    (0..LAYERS).map(|i| layer_bytes(i, ctx)).sum()
+}
 pub fn validate(m: &Model) -> Result<()> {
     if m.files.len() != 1
         || m.kv_str("general.architecture")? != "muse-glimmer"
@@ -46,7 +62,7 @@ pub fn validate(m: &Model) -> Result<()> {
         || m.kv_f64("muse-glimmer.attention.layer_norm_rms_epsilon")? as f32 != 1e-5
         || m.kv_f64("muse-glimmer.logit_scale")? as f32 != 0.19611613
         || m.kv_f64("muse-glimmer.final_logit_softcapping")? != 20.
-        || m.kv_u64("muse-glimmer.context_length")? < 131072
+        || m.kv_u64("muse-glimmer.context_length")? < MAX_CTX as u64
     {
         return Err("incompatible Glimmer normalization, RoPE or context parameters".into());
     }
@@ -118,6 +134,8 @@ pub struct Decoder<'a> {
     model: &'a Model,
     ctx: u32,
     graph: Commands<'a>,
+    prefill: Commands<'a>,
+    cache: Vec<Buffer>,
     io: Vec<Buffer>,
     scale: f32,
     cap: f32,
@@ -130,7 +148,10 @@ impl<'a> Decoder<'a> {
     pub fn new(gpu: &'a Gpu, m: &'a Model, ctx: u32) -> Result<Self> {
         let scale = m.kv_f64("muse-glimmer.logit_scale")? as f32;
         let cap = m.kv_f64("muse-glimmer.final_logit_softcapping")? as f32;
-        let bytes = cache_bytes(ctx) + (1 << 20);
+        if !(1..=MAX_CTX).contains(&ctx) {
+            return Err("invalid context".into());
+        }
+        let bytes = cache_bytes(ctx) + SCRATCH;
         let (weights, report) = weights::load(gpu, m, bytes + (1024 << 20))?;
         eprintln!(
             "{}: {:.2} GiB weights, {} MiB KV",
@@ -138,11 +159,16 @@ impl<'a> Decoder<'a> {
             gpu::gib(report.device_bytes),
             cache_bytes(ctx) >> 20
         );
-        let mut arena = gpu.arena(Heap::Device, bytes)?;
-        let input = gpu.buffer(Heap::Host, WIDTH * 4 + 4)?;
+        // Each layer fits a single allocation even at 512K (272 MiB).
+        let cache = (0..LAYERS)
+            .map(|i| gpu.buffer(Heap::Device, layer_bytes(i, ctx)))
+            .collect::<gpu::Result<Vec<_>>>()?;
+        let mut arena = gpu.arena(Heap::Device, SCRATCH)?;
+        let parts = arena.alloc(BATCH as u64 * 32 * 128 * 130 * 4)?.addr;
+        let input = gpu.buffer(Heap::Host, WIDTH * 4 * BATCH as u64 + 4)?;
         let logits = gpu.buffer(Heap::Host, VOCAB * 4)?;
-        let pos = input.addr + WIDTH * 4;
-        let mut alloc = |n| arena.alloc(n * 4u64).map(|s| s.addr);
+        let pos = input.addr + WIDTH * 4 * BATCH as u64;
+        let mut alloc = |n| arena.alloc(n * 4u64 * BATCH as u64).map(|s| s.addr);
         let x = alloc(WIDTH)?;
         let tmp = alloc(WIDTH)?;
         let proj = alloc(WIDTH)?;
@@ -157,96 +183,123 @@ impl<'a> Decoder<'a> {
             gpu.kernel("kv", kernels::GLIMMER_KV, 32, &[])?,
             gpu.kernel("attention", kernels::GLIMMER_ATTN, 32, &[])?,
             gpu.kernel("swiglu", kernels::GLIMMER_SWIGLU, 32, &[])?,
+            gpu.kernel("merge", kernels::GLIMMER_MERGE, 32, &[])?,
+            gpu.kernel(
+                "mv_batch",
+                kernels::MV_Q4_K,
+                32,
+                &[32, 256, 0, BATCH as u32],
+            )?,
         ];
-        let mut r = gpu.record(false)?;
-        let addr = |name: &str| weights.get(name).unwrap().addr;
-        let norm = |r: &mut gpu::Recorder, src, w, dst, residual| {
-            r.dispatch(
-                &pipes[1],
-                [1, 1, 1],
-                &Push([src, w, dst], WIDTH as u32, residual),
-            );
+        let record = |batch: u32| -> gpu::Result<Commands<'a>> {
+            let mut r = gpu.record(false)?;
+            let addr = |name: &str| weights.get(name).unwrap().addr;
+            let norm = |r: &mut gpu::Recorder, src, w, dst, residual| {
+                r.dispatch(
+                    &pipes[1],
+                    [1, batch, 1],
+                    &Push([src, w, dst], WIDTH as u32, residual),
+                );
+                r.barrier();
+            };
+            let mv = |r: &mut gpu::Recorder, name: &str, src, dst| {
+                let t = weights.get(name).unwrap();
+                let cols = t.dims[0] as u32;
+                let rows = t.dims[1] as u32;
+                // Glimmer has 104 or 312 units per row. The shader handles tails.
+                r.dispatch(
+                    &pipes[if batch == 1 { 0 } else { 6 }],
+                    [rows.div_ceil(8), 1, 1],
+                    &MvArgs {
+                        w: t.addr,
+                        x: src,
+                        y: dst,
+                        row_bytes: cols / 256 * 144,
+                        units: cols / 64,
+                        rows,
+                        x_div: 1,
+                        ids: 0,
+                        w_stride: 0,
+                        x_stride: 0,
+                        y_stride: 0,
+                        x_col: cols,
+                        y_col: rows,
+                    },
+                );
+            };
             r.barrier();
-        };
-        let mv = |r: &mut gpu::Recorder, name: &str, src, dst| {
-            let t = weights.get(name).unwrap();
-            let cols = t.dims[0] as u32;
-            let rows = t.dims[1] as u32;
-            // Glimmer has 104 or 312 units per row. The shader handles tails.
-            r.dispatch(
-                &pipes[0],
-                [rows.div_ceil(8), 1, 1],
-                &MvArgs {
-                    w: t.addr,
-                    x: src,
-                    y: dst,
-                    row_bytes: cols / 256 * 144,
-                    units: cols / 64,
-                    rows,
-                    x_div: 1,
-                    ids: 0,
-                    w_stride: 0,
-                    x_stride: 0,
-                    y_stride: 0,
-                    x_col: 0,
-                    y_col: 0,
-                },
-            );
-        };
-        r.barrier();
-        norm(&mut r, input.addr, 0, x, 0);
-        for i in 0..LAYERS {
-            let name = |s: &str| format!("blk.{i}.{s}.weight");
-            let w = |s: &str| addr(&name(s));
-            let size = capacity(i, ctx);
-            let kv = arena.alloc(size as u64 * 1024)?.addr;
-            norm(&mut r, x, w("attn_norm"), tmp, 0);
-            for (s, dst) in [
-                ("attn_q", q),
-                ("attn_k", k),
-                ("attn_v", v),
-                ("attn_gate", gate),
-            ] {
-                mv(&mut r, &name(s), tmp, dst);
+            norm(&mut r, input.addr, 0, x, 0);
+            for (i, buf) in cache.iter().enumerate() {
+                let name = |s: &str| format!("blk.{i}.{s}.weight");
+                let w = |s: &str| addr(&name(s));
+                let size = capacity(i, ctx);
+                let kv = buf.addr;
+                let mode = if local(i) {
+                    1
+                } else if q8(ctx) {
+                    2
+                } else {
+                    0
+                };
+                norm(&mut r, x, w("attn_norm"), tmp, 0);
+                for (s, dst) in [
+                    ("attn_q", q),
+                    ("attn_k", k),
+                    ("attn_v", v),
+                    ("attn_gate", gate),
+                ] {
+                    mv(&mut r, &name(s), tmp, dst);
+                }
+                r.barrier();
+                r.dispatch(
+                    &pipes[2],
+                    [34, batch, 1],
+                    &Push(
+                        [q, k, v, w("attn_q_norm"), w("attn_k_norm"), kv, pos],
+                        size,
+                        mode,
+                    ),
+                );
+                r.barrier();
+                let tiles = size.div_ceil(4096);
+                let attn = Push([q, gate, up, kv, pos, parts], size, mode);
+                r.dispatch(&pipes[3], [32, batch, tiles], &attn);
+                r.barrier();
+                if tiles > 1 {
+                    r.dispatch(&pipes[5], [32, batch, 1], &attn);
+                    r.barrier();
+                }
+                mv(&mut r, &name("attn_output"), up, proj);
+                r.barrier();
+                norm(&mut r, proj, w("post_attention_norm"), x, 1);
+                norm(&mut r, x, w("ffn_norm"), tmp, 0);
+                mv(&mut r, &name("ffn_up"), tmp, up);
+                mv(&mut r, &name("ffn_gate"), tmp, gate);
+                r.barrier();
+                r.dispatch(&pipes[4], [78, batch, 1], &Push([gate, up], 0, 0));
+                r.barrier();
+                mv(&mut r, &name("ffn_down"), gate, proj);
+                r.barrier();
+                norm(&mut r, proj, w("post_ffw_norm"), x, 1);
             }
-            r.barrier();
-            r.dispatch(
-                &pipes[2],
-                [34, 1, 1],
-                &Push(
-                    [q, k, v, w("attn_q_norm"), w("attn_k_norm"), kv, pos],
-                    size,
-                    local(i) as u32,
-                ),
-            );
-            r.barrier();
-            r.dispatch(
-                &pipes[3],
-                [32, 1, 1],
-                &Push([q, gate, up, kv, pos], size, 0),
-            );
-            r.barrier();
-            mv(&mut r, &name("attn_output"), up, proj);
-            r.barrier();
-            norm(&mut r, proj, w("post_attention_norm"), x, 1);
-            norm(&mut r, x, w("ffn_norm"), tmp, 0);
-            mv(&mut r, &name("ffn_up"), tmp, up);
-            mv(&mut r, &name("ffn_gate"), tmp, gate);
-            r.barrier();
-            r.dispatch(&pipes[4], [78, 1, 1], &Push([gate, up], 0, 0));
-            r.barrier();
-            mv(&mut r, &name("ffn_down"), gate, proj);
-            r.barrier();
-            norm(&mut r, proj, w("post_ffw_norm"), x, 1);
-        }
-        norm(&mut r, x, addr("output_norm.weight"), tmp, 0);
-        mv(&mut r, "output.weight", tmp, logits.addr);
-        r.barrier_host();
+            // Leave the final prompt token for the decode graph.
+            if batch > 1 {
+                return r.finish();
+            }
+            norm(&mut r, x, addr("output_norm.weight"), tmp, 0);
+            mv(&mut r, "output.weight", tmp, logits.addr);
+            r.barrier_host();
+            r.finish()
+        };
+        let graph = record(1)?;
+        let prefill = record(BATCH as u32)?;
         Ok(Self {
             gpu,
             model: m,
             ctx,
-            graph: r.finish()?,
+            graph,
+            prefill,
+            cache,
             io: vec![input, logits],
             scale,
             cap,
@@ -257,23 +310,7 @@ impl<'a> Decoder<'a> {
     }
 
     pub fn step(&mut self, id: u32, pos: u32, output: bool) -> Result<Vec<f32>> {
-        if pos >= self.ctx || id as u64 >= VOCAB {
-            return Err("invalid token or position".into());
-        }
-        let t = self.model.tensor("token_embd.weight").unwrap();
-        let row = self.model.rows(t, id as u64, 1);
-        // Host buffers are coherent, aligned Vulkan mappings. run waits for
-        // its fence before either buffer is accessed again.
-        unsafe {
-            let ptr = self.io[0].mapped().unwrap().cast::<f32>();
-            quant::dequantize(
-                t.ty,
-                row,
-                std::slice::from_raw_parts_mut(ptr, WIDTH as usize),
-            );
-            ptr.add(WIDTH as usize).cast::<u32>().write(pos);
-        }
-        self.gpu.run(&self.graph)?;
+        self.submit(&[id], pos)?;
         if !output {
             return Ok(Vec::new());
         }
@@ -288,6 +325,35 @@ impl<'a> Decoder<'a> {
             .map(|x| self.cap * (x * self.scale / self.cap).tanh())
             .collect())
     }
+    pub fn submit(&mut self, ids: &[u32], pos: u32) -> Result<()> {
+        if !matches!(ids.len(), 1 | BATCH)
+            || pos as usize + ids.len() > self.ctx as usize
+            || ids.iter().any(|&id| id as u64 >= VOCAB)
+        {
+            return Err("invalid batch or position".into());
+        }
+        let t = self.model.tensor("token_embd.weight").unwrap();
+        // Coherent mapped input. The previous submit has completed its fence.
+        unsafe {
+            let ptr = self.io[0].mapped().unwrap().cast::<f32>();
+            for (col, &id) in ids.iter().enumerate() {
+                let row = self.model.rows(t, id as u64, 1);
+                let dst = ptr.add(col * WIDTH as usize);
+                quant::dequantize(
+                    t.ty,
+                    row,
+                    std::slice::from_raw_parts_mut(dst, WIDTH as usize),
+                );
+            }
+            ptr.add(WIDTH as usize * BATCH).cast::<u32>().write(pos);
+        }
+        self.gpu.run(if ids.len() == 1 {
+            &self.graph
+        } else {
+            &self.prefill
+        })?;
+        Ok(())
+    }
 }
 
 impl Drop for Decoder<'_> {
@@ -295,10 +361,13 @@ impl Drop for Decoder<'_> {
         for k in self.kernels.drain(..) {
             self.gpu.destroy_kernel(k)
         }
-        for buffer in self.io.drain(..) {
+        for buffer in self.io.drain(..).chain(self.cache.drain(..)) {
             self.gpu.free(buffer);
         }
         self.weights.take().unwrap().free(self.gpu);
         self.gpu.free(self.scratch.take().unwrap());
     }
 }
+
+#[cfg(test)]
+mod tests;

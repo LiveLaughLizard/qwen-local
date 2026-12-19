@@ -7,14 +7,14 @@ layout(push_constant,scalar) uniform P {
     F32Buf x; F32Buf w; F32Buf y; uint n; uint residual;
 } p;
 void main(){
-    uint lane=gl_LocalInvocationIndex;
+    uint lane=gl_LocalInvocationIndex, base=gl_WorkGroupID.y*p.n;
     float sum=0.0;
-    for(uint i=lane;i<p.n;i+=32) sum+=p.x.v[i]*p.x.v[i];
+    for(uint i=lane;i<p.n;i+=32) sum+=p.x.v[base+i]*p.x.v[base+i];
     float inv=inversesqrt(subgroupAdd(sum)/float(p.n)+(p.residual!=0?1e-8:1e-5));
     for(uint i=lane;i<p.n;i+=32){
-        float t=p.x.v[i]*inv;
+        float t=p.x.v[base+i]*inv;
         if(uint64_t(p.w)!=0ul) t*=p.w.v[i];
-        if(p.residual!=0) t+=p.y.v[i];
-        p.y.v[i]=t;
+        if(p.residual!=0) t+=p.y.v[base+i];
+        p.y.v[base+i]=t;
     }
 }

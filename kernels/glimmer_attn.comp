@@ -1,27 +1,40 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
-#include "common.glsl"
-// Eight waves per query head, online softmax per stripe, then merge.
+#include "glimmer_attention.glsl"
+// Eight waves per query head and tile. Merge stripes with online softmax.
 layout(local_size_x=256) in;
-layout(push_constant,scalar) uniform P {
-    F32Buf q; F32Buf gate; F32Buf outp; F16Buf cache; U32Buf pos;
-    uint capacity; uint pad;
-} p;
 shared vec4 partial[256];
 shared vec2 stats[8];
+
+vec4 load_q8(uint t,uint i){
+    float scale=float(p.cache.v[t*272+i/32]);
+    int word=int(U32Buf(uint64_t(p.cache)).v[t*136+8+i/4]);
+    return scale*vec4(bitfieldExtract(word,0,8),bitfieldExtract(word,8,8),
+                      bitfieldExtract(word,16,8),bitfieldExtract(word,24,8));
+}
 void main(){
     uint h=gl_WorkGroupID.x, lane=gl_SubgroupInvocationID, wave=gl_SubgroupID;
+    uint col=gl_WorkGroupID.y, split=gl_WorkGroupID.z;
+    uint end=p.pos.v[0]+col+1;
+    uint start=p.mode==1 ? end-min(end,2048u) : split*TILE;
+    if(start>=end) return;
+    end=min(end,start+TILE);
     uint d=h*128+4*lane;
     vec4 q,acc=vec4(0);
-    for(uint j=0;j<4;j++) q[j]=p.q.v[d+j];
-    uint end=p.pos.v[0]+1;
+    for(uint j=0;j<4;j++) q[j]=p.q.v[col*4096+d+j];
     float hi=-1e30,den=0;
-    for(uint t=end-min(end,p.capacity)+wave;t<end;t+=8){
-        uint off=(t%p.capacity)*512+(h/16)*128+4*lane;
+    for(uint t=start+wave;t<end;t+=8){
+        uint i=(h/16)*128+4*lane;
         vec4 k,v;
-        for(uint j=0;j<4;j++){
-            k[j]=float(p.cache.v[off+j]);
-            v[j]=float(p.cache.v[off+j+256]);
+        if(p.mode==2){
+            k=load_q8(t,i);
+            v=load_q8(t,i+256);
+        }else{
+            uint off=(t%p.capacity)*512+i;
+            for(uint j=0;j<4;j++){
+                k[j]=float(p.cache.v[off+j]);
+                v[j]=float(p.cache.v[off+j+256]);
+            }
         }
         float s=subgroupAdd(dot(q,k))*inversesqrt(128.0);
         float m=max(hi,s),a=exp(hi-m),b=exp(s-m);
@@ -40,6 +53,12 @@ void main(){
             acc+=a*partial[i*32+lane];
             den+=a*stats[i].y;
         }
-        for(uint j=0;j<4;j++) p.outp.v[d+j]=acc[j]/den/(1.0+exp(-p.gate.v[d+j]));
+        if(gl_NumWorkGroups.z==1){
+            gated(col,d,acc/den);
+        }else{
+            uint off=part_offset(col,h,split);
+            for(uint j=0;j<4;j++) p.parts.v[off+lane*4+j]=acc[j];
+            if(lane==0){p.parts.v[off+128]=hi;p.parts.v[off+129]=den;}
+        }
     }
 }

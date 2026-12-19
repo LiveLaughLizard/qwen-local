@@ -66,17 +66,18 @@ fn main() -> Result<()> {
     let ctx: u32 = std::env::var("CTX")
         .unwrap_or_else(|_| "32768".into())
         .parse()?;
-    if !(1..=131072).contains(&ctx) {
-        return Err("CTX must be 1..131072".into());
+    if !(1..=decode::MAX_CTX).contains(&ctx) {
+        return Err("CTX must be 1..524288".into());
     }
     let m = Model::open(&path).map_err(|e| format!("{path}: {e}"))?;
     decode::validate(&m)?;
     let chat = Chat::new(&m)?;
     eprintln!(
-        "{} | {} tensors | ctx {ctx} | KV {} MiB",
+        "{} | {} tensors | ctx {ctx} | KV {} MiB | global {}",
         m.kv_str("general.name")?,
         m.tensors().len(),
-        decode::cache_bytes(ctx) >> 20
+        decode::cache_bytes(ctx) >> 20,
+        if decode::q8(ctx) { "Q8_0" } else { "FP16" }
     );
     if mode == "serve" {
         return api::serve(chat, &m, ctx);
@@ -138,17 +139,20 @@ impl Request {
     }
 }
 
-// Once a local KV ring wraps, a shorter prefix can no longer recover its
-// earliest keys. Start over in that case, including after cancellation.
+// After wrap we can resume only if the earliest key of the next
+// attention window still exists. Leave one token to regenerate logits.
 fn reusable(old: &[u32], new: &[u32]) -> usize {
-    if old.len() > 2048 {
-        return 0;
-    }
-    old.iter()
+    let common = old
+        .iter()
         .zip(new)
         .take_while(|(a, b)| a == b)
         .count()
-        .min(new.len().saturating_sub(1))
+        .min(new.len().saturating_sub(1));
+    if old.len() < 2048 + decode::BATCH || old.len() - common <= decode::BATCH {
+        common
+    } else {
+        0
+    }
 }
 
 fn generate(
@@ -162,16 +166,19 @@ fn generate(
     let mut rng = Mt19937::new(req.seed);
     let mut logits = Vec::new();
     history.truncate(reusable(history, &req.ids));
-    for &token in &req.ids[history.len()..] {
+    while history.len() < req.ids.len() {
         if cancelled() {
             return Err("cancelled".into());
         }
-        logits = d.step(
-            token,
-            history.len() as u32,
-            history.len() + 1 == req.ids.len(),
-        )?;
-        history.push(token);
+        let pos = history.len();
+        let rest = &req.ids[pos..];
+        if rest.len() > decode::BATCH {
+            d.submit(&rest[..decode::BATCH], pos as u32)?;
+            history.extend_from_slice(&rest[..decode::BATCH]);
+        } else {
+            logits = d.step(rest[0], pos as u32, rest.len() == 1)?;
+            history.push(rest[0]);
+        }
     }
     let mut pending = Vec::new();
     let mut reason = "length";
@@ -216,11 +223,15 @@ mod tests {
     use super::*;
     #[test]
     fn cache_boundaries() {
-        assert_eq!(decode::cache_bytes(32768), 494 << 20);
+        assert_eq!(decode::cache_bytes(32768), (494 << 20) + 39 * 3 * 1024);
         assert_eq!(decode::cache_bytes(1024), 52 << 20);
         assert_eq!(reusable(&[1, 2, 3], &[1, 2, 4]), 2);
         assert_eq!(reusable(&[1, 2, 3], &[1, 2]), 1);
-        assert_eq!(reusable(&[1; 2049], &[1; 2049]), 0);
+        assert_eq!(reusable(&[1; 4096], &[1; 4096]), 4095);
+        assert_eq!(reusable(&[1; 4096], &[1; 4000]), 0);
+        assert_eq!(decode::cache_bytes(524288), (3614 << 20) + 39 * 3 * 1024);
+        assert!(!decode::q8(131072));
+        assert!(decode::q8(131073));
     }
     #[test]
     fn context_limits() {

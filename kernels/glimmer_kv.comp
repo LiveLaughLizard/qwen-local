@@ -1,27 +1,50 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 #include "common.glsl"
 // 32 query heads followed by two KV heads. Only local layers use RoPE.
 layout(local_size_x=32) in;
 layout(push_constant,scalar) uniform P {
     F32Buf q; F32Buf k; F32Buf v; F32Buf qw; F32Buf kw;
-    F16Buf cache; U32Buf pos; uint capacity; uint local_layer;
+    F16Buf cache; U32Buf pos; uint capacity; uint mode;
 } p;
+
+// Q8_0 with the 16 half scales grouped at the front of each token so
+// four consecutive signed bytes can always be fetched as one uint.
+void store_q8(uint pos,uint i,vec4 x){
+    vec4 a=abs(x);
+    float m=max(max(a.x,a.y),max(a.z,a.w));
+    for(uint d=1;d<8;d*=2) m=max(m,subgroupShuffleXor(m,d));
+    float scale=m/127.0;
+    if(i%32==0) p.cache.v[pos*272+i/32]=float16_t(scale);
+    ivec4 q=ivec4(roundEven(x/max(scale,1e-30)));
+    uvec4 b=uvec4(q)&255u;
+    U32Buf(uint64_t(p.cache)).v[pos*136+8+i/4]=b.x|(b.y<<8)|(b.z<<16)|(b.w<<24);
+}
+
 void main(){
-    uint h=gl_WorkGroupID.x, lane=gl_LocalInvocationIndex;
+    uint h=gl_WorkGroupID.x, lane=gl_LocalInvocationIndex, col=gl_WorkGroupID.y;
     bool key=h>=32;
     uint base=(h%32)*128;
     F32Buf src=p.q, w=p.qw;
     if(key){src=p.k; w=p.kw;}
+    uint offset=col*(key?256u:4096u)+base+4*lane;
     vec4 x;
-    for(uint j=0;j<4;j++) x[j]=src.v[base+4*lane+j];
+    for(uint j=0;j<4;j++) x[j]=src.v[offset+j];
     x*=inversesqrt(subgroupAdd(dot(x,x))/128.0+1e-5);
     for(uint j=0;j<4;j++) x[j]*=w.v[4*lane+j];
-    uint pos=p.pos.v[0];
+    uint pos=p.pos.v[0]+col;
+    if(key && p.mode==2){
+        vec4 v;
+        for(uint j=0;j<4;j++) v[j]=p.v.v[offset+j];
+        store_q8(pos,base+4*lane,x);
+        store_q8(pos,256+base+4*lane,v);
+        return;
+    }
     for(uint j=0;j<4;j+=2){
         uint d=4*lane+j, i=base+d;
         vec2 r=vec2(x[j],x[j+1]);
-        if(p.local_layer!=0){
+        if(p.mode==1){
             float a=float(pos)*pow(500000.0,-float(d)/128.0);
             r=cos(a)*r+sin(a)*vec2(-r.y,r.x);
         }
@@ -29,10 +52,10 @@ void main(){
             uint off=(pos%p.capacity)*512+i;
             p.cache.v[off]=float16_t(r.x);
             p.cache.v[off+1]=float16_t(r.y);
-            p.cache.v[off+256]=float16_t(p.v.v[i]);
-            p.cache.v[off+257]=float16_t(p.v.v[i+1]);
+            p.cache.v[off+256]=float16_t(p.v.v[offset+j]);
+            p.cache.v[off+257]=float16_t(p.v.v[offset+j+1]);
         }else{
-            p.q.v[i]=r.x; p.q.v[i+1]=r.y;
+            p.q.v[offset+j]=r.x; p.q.v[offset+j+1]=r.y;
         }
     }
 }

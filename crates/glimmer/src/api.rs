@@ -84,7 +84,9 @@ async fn chat(State(app): State<App>, Json(v): Json<Value>) -> Response {
             next,
         ))
     });
-    Sse::new(events).into_response()
+    Sse::new(events)
+        .keep_alive(axum::response::sse::KeepAlive::default())
+        .into_response()
 }
 
 fn respond(
@@ -140,8 +142,21 @@ pub fn serve(c: Chat, m: &Model, ctx: u32) -> Result<()> {
     listener.set_nonblocking(true)?;
     let c = Arc::new(c);
     let (tx, mut rx) = mpsc::channel(2);
-    let app=Router::new().route("/v1/models",get(||async{Json(json!({"object":"list","data":[{"id":NAME,"object":"model","owned_by":"local"}]}))}))
-        .route("/v1/chat/completions",post(chat)).with_state(App{chat:c.clone(),ctx,tx});
+    let models = move || async move {
+        Json(
+            json!({"object":"list","data":[{"id":NAME,"object":"model","owned_by":"local","context_length":ctx}]}),
+        )
+    };
+    let app = Router::new()
+        .route("/v1/models", get(models))
+        .route("/v1/chat/completions", post(chat))
+        // Long text prompts can exceed Axum's default 2 MiB JSON limit.
+        .layer(axum::extract::DefaultBodyLimit::max(16 << 20))
+        .with_state(App {
+            chat: c.clone(),
+            ctx,
+            tx,
+        });
     let gpu = Gpu::new()?;
     let mut d = decode::Decoder::new(&gpu, m, ctx)?;
     let http = std::thread::spawn(move || -> std::io::Result<()> {
