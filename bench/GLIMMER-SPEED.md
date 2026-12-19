@@ -772,3 +772,25 @@ per round at 62.72 ms. The standard build yielded 5.68 at 43.36 ms.
 The wider build would need about 40.9 ms per round to reach 200 tok/s
 at its measured acceptance. Its extra work outweighed the gain across
 the full mix. The default stays at seven proposals plus one target token.
+
+### Native 16-column integer matrix test
+
+The Vulkan driver on the XT reported support for 16 × 16 × 16 signed
+integer cooperative matrices. I tested a 16-column tile in the pinned
+Q4_K by Q8_1 matrix kernel. Its existing smallest workgroup tile spans
+32 columns. Each experimental tile used one 32-lane wave per 32 rows,
+a 16-column wave tile and the normal kernel for widths above 16.
+All three variants passed 24 CPU comparisons each at widths 9 through
+16, including the full feed-forward shapes at 16.
+
+| Width 16, time per product | 19,968 × 6,656 | 6,656 × 19,968 |
+|---|---:|---:|
+| Standard matrix kernel | 384.00 µs | 367.03 µs |
+| 32 × 16 tile | 316.14 µs | 308.69 µs |
+| 64 × 16 tile | 307.90 µs | 306.24 µs |
+| 128 × 16 tile | 302.39 µs | 296.81 µs |
+| Experimental 16-column vector kernel | 179.14 µs | 166.39 µs |
+
+Even the best matrix tile took substantially longer than the vector
+kernel used in the complete 16-token trial. The live build keeps
+the original dispatch policy.
