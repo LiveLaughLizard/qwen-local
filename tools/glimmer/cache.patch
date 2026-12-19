@@ -1,0 +1,11 @@
+--- a/tools/server/server-slot-sched.cpp
++++ b/tools/server/server-slot-sched.cpp
+@@ -197,5 +197,7 @@
+         }
+
+-        if (f_keep_best < f_keep_cur && f_sim_best < f_sim_cur) {
++        // A short active chat can have a high retention ratio even when
++        // restoring a longer tool exchange avoids another large prefill.
++        if (f_sim_best < f_sim_cur && (f_keep_best < f_keep_cur || lcp_cur - lcp >= 512)) {
+             f_keep_best = f_keep_cur;
+             f_sim_best  = f_sim_cur;

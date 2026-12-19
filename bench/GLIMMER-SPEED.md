@@ -545,3 +545,45 @@ Minimal produced 3,820 visible tokens in 34.97 seconds, or 109.2 tok/s.
 Low produced 4,669 in 46.42 seconds, or 100.6 tok/s. The corresponding
 decode rates were 122.4 and 115.4 tok/s. Answer lengths differed, so
 total time alone overstates the throughput difference.
+
+### Preferring a longer cached tool exchange
+
+Previously the server preferred a cached state only when it improved
+both the number of matching tokens and the fraction of that state reused.
+A short active request could win even when an earlier tool exchange
+matched thousands more tokens. The local build also takes the longer
+match when it saves at least 512 additional tokens. It retains the
+upstream filters for adapters and for states with less than 25% reuse.
+This changes the starting state for prompt evaluation. The server still
+generates a fresh answer.
+
+Run `python3 tools/glimmer/test-switch.py --short` to check the sequence
+of a long prompt, a short prompt and a changed long prompt. The final
+request reused 4,095 tokens instead of 651 and processed 2,382 instead
+of 5,826. The times were 3.94 s and 8.47 s, respectively. The earlier
+run overlapped a CPU build. The requested city changed on every call.
+All six answers across both configurations matched.
+
+A second test used the local Mage CLI in an isolated workspace with only
+`read` and `list`, minimal effort and two steps. The prompt asked Mage
+to read a copy of `tools/glimmer/test-tools.py` and return it with
+`codename` renamed to `project_name`. The timing includes the read call
+and the final answer. Visible tokens count only the text after the read
+result. The 986-token file matched after trimming outer whitespace.
+The raw text differed in outer whitespace.
+
+| Live run | Prompt tokens processed after read | First file text | Total | Visible tok/s |
+|---|---:|---:|---:|---:|
+| Earlier warm run | 1,405 | 3.83 s | 6.27 s | 157.3 |
+| New cold run | 1,405 | 5.93 s | 8.43 s | 117.0 |
+| New warm run 1 | 5 | 2.89 s | 5.39 s | 182.8 |
+| New warm run 2 | 5 | 2.47 s | 4.97 s | 198.5 |
+
+The warm requests repeated the same instructions and file. The result
+does not estimate performance on a new project or free-form generation.
+
+As a stale-cache check, the temporary sample used three successive values
+for the project name. All three returned files matched the current contents
+after the rename and outer-whitespace trimming. The post-read request
+processed 1,025 tokens in each case. End-to-end visible rates were 139.8,
+141.3 and 165.0 tok/s. The original repository file stayed unchanged.
