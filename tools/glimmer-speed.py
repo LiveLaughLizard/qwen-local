@@ -1,6 +1,7 @@
 """Measure one local Glimmer llama-server. Outputs one JSON record per case."""
 import argparse
 import json
+import math
 import sys
 import time
 import urllib.request
@@ -79,12 +80,41 @@ def read_stream(response, start):
     return "".join(parts), finish, timings, first
 
 
-def query(port, msg, limit, timeout=180, *, stream=False, effort=None, budget=None, strength=None):
+def edit_cases():
+    """Sparse changes with long unchanged spans, distinct from the field rename."""
+    rows = [
+        f'  {{ id: {i}, path: "/api/v{i % 4 + 1}/items/{i * 37}", retries: {i % 5 + 1} }},'
+        for i in range(56)
+    ]
+
+    def render(lines):
+        return "export const routes = [\n" + "\n".join(lines) + "\n];"
+
+    for name, changes in [
+        ("single", {27: 9}),
+        ("several", {5: 7, 21: 8, 36: 9, 47: 10}),
+    ]:
+        expected = rows.copy()
+        edits = []
+        for i, value in changes.items():
+            expected[i] = rows[i].replace(f"retries: {i % 5 + 1}", f"retries: {value}")
+            edits.append(f"For id {i}, set retries to {value}.")
+        prompt = (
+            "Return the entire updated TypeScript file verbatim with these changes. "
+            + " ".join(edits)
+            + " Preserve whitespace and all other values. Output code only, with no markdown fences.\n\n"
+            + render(rows)
+        )
+        yield name, prompt, render(expected)
+
+
+def query(port, msg, limit, timeout=180, *, stream=False, effort=None, budget=None, strength=None,
+          temperature=0, seed=42):
     body = dict(
         model="Muse-Glimmer-1.5-30B",
         messages=[dict(role="user", content=msg)],
-        temperature=0,
-        seed=42,
+        temperature=temperature,
+        seed=seed,
         max_tokens=limit,
         cache_prompt=False,
     )
@@ -137,6 +167,10 @@ def main():
         help="append a cold Python prompt with N filler tokens (repeatable)",
     )
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--complete", action="store_true",
+                        help="allow up to 2048 tokens per measured answer and report end-to-end time")
+    parser.add_argument("--temperature", type=float, default=0)
+    parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--stream", action="store_true", help="measure first visible text")
     effort = parser.add_mutually_exclusive_group()
     effort.add_argument("--effort", choices=["none", "off", "minimal", "low", "medium", "high", "xhigh"])
@@ -144,8 +178,12 @@ def main():
     parser.add_argument("--budget", type=int, help="request a reasoning token budget")
     parser.add_argument("--checks", action="store_true", help="run six exact-answer checks")
     parser.add_argument("--python-checks", action="store_true", help="run 12 Python output checks")
+    parser.add_argument("--edits", action="store_true", help="also check two full-file edits")
     args = parser.parse_args()
-    options = dict(stream=args.stream, effort=args.effort, budget=args.budget, strength=args.strength)
+    options = dict(stream=args.stream, effort=args.effort, budget=args.budget, strength=args.strength,
+                   temperature=args.temperature, seed=args.seed)
+    if not math.isfinite(args.temperature) or args.temperature < 0:
+        parser.error("--temperature must be finite and nonnegative")
     if args.budget is not None and args.budget < 0:
         parser.error("--budget must be nonnegative")
     if args.repeat < 1:
@@ -158,9 +196,15 @@ def main():
         cases.append((label, "Ignore this padding." + " hello" * size + "\n" + PYTHON, 192))
 
     steps = 0
+    rounds = 0
     decode_ms = 0.0
+    completed = 0
+    wall = 0.0
     for run in range(args.repeat):
         for name, msg, limit in cases:
+            measured = name in ("python", "prose", "rust", "edit")
+            if args.complete and measured:
+                limit = 2048
             timeout = 1200 if name.startswith("padded") else 180
             _, stats = query(args.port, msg, limit, timeout=timeout, **options)
             print(json.dumps(dict(case=name, run=run, **stats)), flush=True)
@@ -171,11 +215,22 @@ def main():
                     f"decode {stats['predicted_per_second']:.1f} tok/s",
                     file=sys.stderr,
                 )
-            if name in ("python", "prose", "rust", "edit"):
+            if measured:
+                completed += int(stats["finish"] == "stop" and stats["user_chars"] > 0)
+                wall += stats["elapsed"]
                 steps += stats["predicted_n"] - 1
+                # Each verification emits one target token plus any accepted proposals.
+                # Clipping at a token limit can affect the last round.
+                rounds += stats["predicted_n"] - 1 - stats.get("draft_n_accepted", 0)
                 decode_ms += stats["predicted_ms"]
     if decode_ms:
         print(f"Four-task decode rate {1000 * steps / decode_ms:.1f} tok/s", file=sys.stderr)
+        if rounds > 0:
+            print(f"Estimated {steps / rounds:.2f} tokens/round at {decode_ms / rounds:.2f} ms/round",
+                  file=sys.stderr)
+        if args.complete:
+            print(f"{completed}/{4 * args.repeat} answers stopped with text in {wall:.2f}s total",
+                  file=sys.stderr)
     checks = [(f"check{i}", msg, answer, 256) for i, (msg, answer) in enumerate(CHECKS)] if args.checks else []
     if args.python_checks:
         checks.extend(
@@ -183,6 +238,12 @@ def main():
             for i, (expr, answer) in enumerate(PYTHON_CHECKS)
         )
     failures = 0
+    if args.edits:
+        for label, prompt, expected in edit_cases():
+            text, stats = query(args.port, prompt, 2048, **options)
+            passed = stats["finish"] == "stop" and text.strip() == expected
+            failures += int(not passed)
+            print(json.dumps(dict(case=label, passed=passed, **stats)), flush=True)
     for label, msg, answer, limit in checks:
         text, stats = query(args.port, msg + " Reply only with the result, without markdown.", limit, **options)
         passed = text.strip().replace(", ", ",") == answer.replace(", ", ",")

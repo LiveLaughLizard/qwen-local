@@ -203,3 +203,53 @@ In the synthetic tool exchange with 1,000 index entries, minimal took 28.28 s
 through the first complete tool call on a 21,691-token cold prompt. The two
 answers after simulated file reads took 0.47 s and 0.33 s. Low took 28.70 s,
 0.58 s and 0.40 s. The second tool result changed the answer in both runs.
+
+## What would 200 tokens per second take?
+
+Two minimal runs yielded 1,656 tokens after the first predictions, with
+365 estimated verification rounds at 39.74 ms each. That gives 4.54 tokens
+per round. At that yield, 200 tok/s needs 22.68 ms per round. At the measured
+round time it needs 7.95 tokens per round, close to the maximum of eight.
+Low delivered 3.73 tokens in 39.66 ms per round. The estimate subtracts
+accepted proposals from decode steps. A clipped final block can bias it.
+
+The target GGUF has 14.16 GB of transformer blocks and a 0.76 GB output head.
+Reading them once at [AMD's nominal 800 GB/s](https://www.amd.com/en/products/graphics/desktops/radeon/7000-series/amd-radeon-rx-7900xt.html)
+takes about 18.6 ms. This is a bandwidth estimate, assuming a complete read
+from VRAM each round. It excludes draft inference, history and other work.
+
+An offline experiment replayed actual accepted tokens and the following
+target corrections against DFlash2's candidate scores. At each step it
+expanded the most probable remaining prefix, keeping either 7 or 15 total
+nodes across at most seven positions. The final column counts consecutive
+positions where the correct token was anywhere in the candidate list.
+Each count includes one target prediction. The last incomplete samples
+were excluded. These are estimates on the original greedy round boundaries.
+No branched verification was executed.
+
+| Task at low effort | Rounds sampled | Greedy | 7 nodes | 15 nodes | Perfect candidate choice |
+|---|---:|---:|---:|---:|---:|
+| Python | 29 | 6.28 | 6.28 | 7.10 | 7.55 |
+| Prose | 61 | 2.92 | 3.21 | 3.66 | 4.82 |
+| Rust | 96 | 2.62 | 2.90 | 3.40 | 4.62 |
+| Edit | 23 | 8.00 | 8.00 | 8.00 | 8.00 |
+
+The unchanged sampler uses greedy drafting. Testing probabilistic drafting
+with rejection sampling gave mixed results. At temperature 0.7 it scored
+90.8 vs 83.6 tok/s for greedy drafting. At 1.0 it scored 81.7 vs 85.3.
+Each comparison used one minimal run per setting with seed 42. These runs
+sample different continuations. Use `--temperature` and `--seed` to vary
+the request, and `--complete` to allow 2,048 tokens per measured answer.
+
+The [official Meta pair](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF)
+and the installed Unsloth pair rendered the same template and passed all
+eight effort checks. At minimal, two runs per pair gave 99.9 tok/s for
+Meta (4.28 tokens per round at 42.84 ms) and 118.6 tok/s for Unsloth
+(4.66 tokens at 39.32 ms). One low run each gave 96.5 and 95.6 respectively.
+The installed weights remain the default.
+
+A longer minimal run with `--complete --stream` measured 115.1 tok/s over
+38.82 seconds end to end. Python, prose and the repeated rename stopped
+normally. Rust reached the 2,048-token limit. With `--padding 21500`, a
+separate Python run evaluated 21,671 prompt tokens in 27.72 seconds and
+decoded at 104.5 tok/s.
