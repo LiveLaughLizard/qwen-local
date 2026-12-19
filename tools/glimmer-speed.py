@@ -117,7 +117,20 @@ def edit_cases():
         yield label, prompt, source.replace("elapsed", field)
 
 
-def query(port, msg, limit, timeout=180, *, stream=False, effort=None, budget=None, strength=None,
+def count_visible(port, content):
+    """Count the displayed answer separately from the model's internal generation."""
+    if not content:
+        return 0
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/tokenize",
+        data=json.dumps(dict(content=content, add_special=False, parse_special=False)).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return len(json.load(response)["tokens"])
+
+
+def query(port, msg, limit, timeout=180, *, stream=False, visible_rate=False, effort=None, budget=None, strength=None,
           temperature=0, seed=42):
     body = dict(
         model="Muse-Glimmer-1.5-30B",
@@ -154,11 +167,16 @@ def query(port, msg, limit, timeout=180, *, stream=False, effort=None, budget=No
     elapsed = time.monotonic() - start
     if not timings:
         raise SystemExit("Expected llama.cpp server timings. Use make serve-fast.")
+    display = {}
+    if visible_rate:
+        tokens = count_visible(port, visible)
+        display = dict(visible_tokens=tokens, visible_per_second=round(tokens / elapsed, 2))
     return visible, dict(
         elapsed=round(elapsed, 3),
         finish=finish,
         user_chars=len(visible),
         **({"first_visible_s": first} if stream else {}),
+        **display,
         **timings,
     )
 
@@ -194,11 +212,13 @@ def main():
         help="append a cold Python prompt with N filler tokens (repeatable)",
     )
     parser.add_argument("--repeat", type=int, default=1)
-    parser.add_argument("--complete", action="store_true",
-                        help="allow up to 2048 tokens per measured answer and report end-to-end time")
+    parser.add_argument("--complete", nargs="?", type=int, const=2048, metavar="N",
+                        help="allow up to N tokens per measured answer (default 2048) and report end-to-end time")
     parser.add_argument("--temperature", type=float, default=0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--stream", action="store_true", help="measure first visible text")
+    parser.add_argument("--visible", action="store_true",
+                        help="re-tokenize visible text and report end-to-end rates, including the initial wait")
     effort = parser.add_mutually_exclusive_group()
     effort.add_argument("--effort", choices=["none", "off", "minimal", "low", "medium", "high", "xhigh"])
     effort.add_argument("--strength", type=int, choices=[1, 2, 4, 8], help="experimental system instruction")
@@ -208,7 +228,8 @@ def main():
     parser.add_argument("--edits", action="store_true", help="also check five full-file edits")
     parser.add_argument("--repo-edits", action="store_true", help="also check renames in three local test files")
     args = parser.parse_args()
-    options = dict(stream=args.stream, effort=args.effort, budget=args.budget, strength=args.strength,
+    options = dict(stream=args.stream or args.visible, visible_rate=args.visible,
+                   effort=args.effort, budget=args.budget, strength=args.strength,
                    temperature=args.temperature, seed=args.seed)
     if not math.isfinite(args.temperature) or args.temperature < 0:
         parser.error("--temperature must be finite and nonnegative")
@@ -216,6 +237,8 @@ def main():
         parser.error("--budget must be nonnegative")
     if args.repeat < 1:
         parser.error("--repeat must be positive")
+    if args.complete is not None and not 1 <= args.complete <= 130000:
+        parser.error("--complete must be between 1 and 130000 for the 128K server")
     if any(n < 1 or n > 130000 for n in args.padding):
         parser.error("--padding must be between 1 and 130000 for the 128K server")
     cases = CASES.copy()
@@ -227,12 +250,13 @@ def main():
     rounds = 0
     decode_ms = 0.0
     completed = 0
+    visible_tokens = 0
     wall = 0.0
     for run in range(args.repeat):
         for name, msg, limit in cases:
             measured = name in ("python", "prose", "rust", "edit")
             if args.complete and measured:
-                limit = 2048
+                limit = args.complete
             timeout = 1200 if name.startswith("padded") else 180
             _, stats = query(args.port, msg, limit, timeout=timeout, **options)
             print(json.dumps(dict(case=name, run=run, **stats)), flush=True)
@@ -244,6 +268,7 @@ def main():
                     file=sys.stderr,
                 )
             if measured:
+                visible_tokens += stats.get("visible_tokens", 0)
                 completed += int(stats["finish"] == "stop" and stats["user_chars"] > 0)
                 wall += stats["elapsed"]
                 steps += stats["predicted_n"] - 1
@@ -253,6 +278,9 @@ def main():
                 decode_ms += stats["predicted_ms"]
     if decode_ms:
         print(f"Four-task decode rate {1000 * steps / decode_ms:.1f} tok/s", file=sys.stderr)
+        if args.visible and wall:
+            print(f"Four-task visible rate {visible_tokens / wall:.1f} tok/s over {wall:.2f}s end to end",
+                  file=sys.stderr)
         if rounds > 0:
             print(f"Estimated {steps / rounds:.2f} tokens/round at {decode_ms / rounds:.2f} ms/round",
                   file=sys.stderr)

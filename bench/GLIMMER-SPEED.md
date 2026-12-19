@@ -490,3 +490,58 @@ that individual request took longer. The independent single-conversation
 test retained the same edit, replay and extension prefix lengths as before.
 This change can use more system RAM for cached conversations and does
 not improve cold prompt ingestion or decoding.
+
+## Longer DFlash2 proposals after a confident block
+
+Both variants used a separate 16-column Vulkan build with 32 weights
+per lane. It passed 24 further Q4_K CPU checks at 9 through 16 columns.
+For each block the draft selector computed the geometric mean of the
+first seven maximum softmax probabilities at temperature 1. When the
+mean fell below 0.86, the target verified at most seven proposals.
+
+One variant attempted 15 proposals only after at least seven acceptances
+and a prior confidence of at least 0.78. The other always computed 15
+before deciding how many to verify. The normal prompt lookup stayed
+enabled. Each variant ran the four tasks twice at minimal effort and
+passed six exact-answer checks.
+
+| Draft policy | Mixed tok/s | Tokens per round | ms per round |
+|---|---:|---:|---:|
+| Conditional expansion | 116.6 | 5.16 | 44.25 |
+| Always compute 15 | 112.7 | 5.98 | 53.04 |
+
+Neither variant beat the existing seven-token configuration consistently.
+The longer blocks increased acceptance and the time spent on each round.
+
+## What reaches the client
+
+Use `--visible` to stream responses and count only visible text with the
+local server's tokenizer. The benchmark stops the clock before sending the
+text to `/tokenize`, with special tokens disabled. It does not include
+reasoning or tool arguments in this count. Tokenizing the assembled text
+can merge or split token boundaries. The denominator includes the initial
+wait, prompt processing and all generation. The server's separate decode
+counter includes reasoning and excludes prompt processing.
+
+```sh
+python3 tools/glimmer/test-speed.py
+python3 tools/glimmer-speed.py --visible --complete 8192 --effort minimal
+python3 tools/glimmer-speed.py --visible --complete 8192 --effort low
+```
+
+With no number, `--complete` keeps the earlier 2,048-token limit. Rust
+reached that limit in both initial trials. In the runs below, all eight
+answers stopped normally with the larger allowance. A normal stop checks
+completion only. These generated answers were not executed or graded.
+
+| Task | Minimal first text | Low first text | Minimal visible tok/s | Low visible tok/s |
+|---|---:|---:|---:|---:|
+| Python | 0.64 s | 0.64 s | 127.3 | 140.5 |
+| Prose | 1.44 s | 1.84 s | 76.6 | 68.8 |
+| Rust | 0.70 s | 4.48 s | 119.4 | 108.5 |
+| Repetitive edit | 1.16 s | 1.17 s | 197.6 | 204.1 |
+
+Minimal produced 3,820 visible tokens in 34.97 seconds, or 109.2 tok/s.
+Low produced 4,669 in 46.42 seconds, or 100.6 tok/s. The corresponding
+decode rates were 122.4 and 115.4 tok/s. Answer lengths differed, so
+total time alone overstates the throughput difference.
