@@ -7,9 +7,24 @@ import runpy
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8090)
-    parser.add_argument("--short", action="store_true", help="insert a short request between two long ones")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--short", action="store_true", help="insert a short request between two long ones")
+    mode.add_argument("--rewind", action="store_true", help="repeat a file read with a long shared tool prefix")
     args = parser.parse_args()
     run = runpy.run_path(str(Path(__file__).resolve().parents[1] / "glimmer-reuse.py"))["run"]
+    if args.rewind:
+        # The shorter request shares over half the longer state. A saved
+        # copy can recover the unchanged file while the city must change.
+        prefix = "Project instructions. Ignore all filler." + " green" * 2900
+        file = "\nFiller:" + " blue" * 1400
+        for label, extra, city in [
+            ("read", file, "Paris"),
+            ("rewind", "", "Berlin"),
+            ("reread", file, "London"),
+        ]:
+            if not run(args.port, label, prefix + extra, "", city):
+                raise SystemExit(f"Unexpected city after {label}")
+        return
     if args.short:
         # Retaining most of a short prompt saves fewer tokens than restoring
         # a smaller fraction of the longer conversation. Vary the answer too.

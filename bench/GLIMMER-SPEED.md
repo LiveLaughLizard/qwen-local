@@ -708,3 +708,40 @@ model requests and the read. This gives 120.1 and 190.1 visible tok/s.
 The CLI answer matched after trimming outer whitespace. Both warm
 requests evaluated five prompt tokens each. The second warm request
 spent 4.28 s decoding, including reasoning.
+
+## Repeating a Mage read with all 17 tools
+
+A long shared tool schema kept about 53% of the previous state when
+Mage repeated the request that initiated a read. The original 50%
+retention rule discarded the rest. The local scheduler now also saves
+the longer entry in the existing RAM cache when the next request is
+at least 1,024 tokens shorter. This can increase RAM traffic and evict
+other conversations sooner. No cache is persisted across restarts.
+
+For a synthetic check use `python3 tools/glimmer/test-switch.py --rewind`.
+The long, short and returning prompts require three different answers.
+With a fresh history the return processed 1,528 tokens before the change
+and 1,025 afterward. A later control with matching history already saved
+processed only 122. Results depend on checkpoint positions and prior
+conversations. All three city answers were correct in each trial.
+
+I ran the Mage CLI in an isolated workspace with 17 tool definitions,
+minimal effort and a local proxy that buffered each response and permitted
+only a single read of the fixture. The proxy reconstructed the tool call
+with a fixed ID and passed the answer text to Mage. These are wall times
+for the two requests together. The 986-token returned file matched after
+trimming outer whitespace.
+
+| Requested replacement | New prompt tokens after read | Visible tok/s on repeat |
+|---|---:|---:|
+| project_name, previous scheduler | 1,399 | 145.8 |
+| project_name, first repeat after rebuild | 1,399 | 150.5 |
+| project_name, later returns | 5 | 196.3, 206.3, 194.7 |
+| project_label, separate request | 5 | 172.7, 161.6 |
+
+One warm test with a brief instruction to avoid progress updates went
+from 149.5 to 202.0 visible tok/s as replay fell from 1,373 to five
+tokens. That instruction alone had little effect with the original
+scheduler. The user’s Mage profile is unchanged. These timings apply
+to a repeat read and rename. Fresh requests have no matching file
+history to restore.

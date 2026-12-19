@@ -9,3 +9,13 @@
 +        if (f_sim_best < f_sim_cur && (f_keep_best < f_keep_cur || lcp_cur - lcp >= 512)) {
              f_keep_best = f_keep_cur;
              f_sim_best  = f_sim_cur;
+@@ -422,5 +424,8 @@
+
+             // if we are about to lose a large portion of the existing context - save it in the prompt cache
+-            if (f_keep < 0.5f) {
++            // Tool definitions can make a repeated request more than half of
++            // a chat. Keep the longer state when rewinding a full batch.
++            const bool rewind = ret->prompt->tokens.size() >= task.tokens.size() + 1024;
++            if (f_keep < 0.5f || rewind) {
+                 update_cache = true;
+             }

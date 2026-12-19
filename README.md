@@ -37,7 +37,7 @@ Run `make build-fast` again after changing patches. The launcher prefers this bu
 
 ### Faster first replies in Mage
 
-The fast launcher keeps recently used conversation states in the server’s RAM cache. Switching back to a chat can save seconds when conversations share most of their project instructions. Saved states can be evicted and disappear on restart. Run `python3 tools/glimmer/test-switch.py` to check reuse with two synthetic chats.
+The fast launcher keeps recently used conversation states in the server’s RAM cache. Switching back to a chat can save seconds when conversations share most of their project instructions. Saved states can be evicted and disappear on restart. Run `python3 tools/glimmer/test-switch.py` to check reuse with two synthetic chats. Add `--rewind` to simulate a repeated tool request with a large shared prefix. The server also saves longer states when the next request is at least 1,024 tokens shorter, which may evict other chats sooner.
 
 After building and starting the local fast server, use Mage’s `/effort` picker and select **minimal**, or use `-e minimal` on the Mage command line. On the OpenAI chat endpoint, send `"reasoning_effort": "minimal"`. This opts into an experimental reasoning strength of 2. The regular **low** setting uses 8 and remains the default. More difficult work may benefit from a higher setting. Glimmer has no native off mode, so the local build maps `none` and `off` to low.
 
