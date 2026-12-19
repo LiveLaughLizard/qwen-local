@@ -15,6 +15,8 @@ The server reuses `~/models/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf`. If missing, i
 
 ## Faster generation with DFlash2
 
+See [RX 7900 XT speed measurements](bench/GLIMMER-SPEED.md) for draft settings, workload differences and a repeatable local benchmark.
+
 Run `make serve-fast` for a separate Vulkan llama.cpp server with a 131,072-token context. Stop any existing model server first. The native `make serve-500k` target remains available for longer sessions. Both use the same model ID and loopback port. Switching servers discards the prompt cache.
 
 The fast target uses the same main GGUF, adds the [Glimmer 1.5 Q4_K_M assistant](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/blob/main/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf) (1.75 GiB, downloaded and checked on first use), and verifies up to seven proposals per round. It sets greedy sampling and low reasoning effort by default. Speed depends on how many proposals the main model accepts. Reasoning tokens count toward the generation rate and output limit.
