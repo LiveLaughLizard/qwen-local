@@ -1,18 +1,29 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #include "common.glsl"
-// One wave per vector. Post norms add into the residual stream.
-layout(local_size_x=32) in;
+// One workgroup per vector. Post norms add into the residual stream.
+layout(local_size_x=256) in;
 layout(push_constant,scalar) uniform P {
     F32Buf x; F32Buf w; F32Buf y; uint n; uint residual;
 } p;
+shared float sums[8];
 void main(){
     uint lane=gl_LocalInvocationIndex, base=gl_WorkGroupID.y*p.n;
     float sum=0.0;
-    for(uint i=lane;i<p.n;i+=32) sum+=p.x.v[base+i]*p.x.v[base+i];
-    float inv=inversesqrt(subgroupAdd(sum)/float(p.n)+(p.residual!=0?1e-8:1e-5));
-    for(uint i=lane;i<p.n;i+=32){
-        float t=p.x.v[base+i]*inv;
+    // Glimmer width is 6656. Keep each lane's 26 inputs across the reduction.
+    float x[26];
+    [[unroll]] for(uint j=0;j<26;j++){
+        x[j]=p.x.v[base+lane+256*j];
+        sum+=x[j]*x[j];
+    }
+    float total=subgroupAdd(sum);
+    if(gl_SubgroupInvocationID==0) sums[gl_SubgroupID]=total;
+    barrier();
+    float norm2=subgroupAdd(gl_SubgroupInvocationID<8?sums[gl_SubgroupInvocationID]:0.0);
+    float inv=inversesqrt(norm2/float(p.n)+(p.residual!=0?1e-8:1e-5));
+    [[unroll]] for(uint j=0;j<26;j++){
+        uint i=lane+256*j;
+        float t=x[j]*inv;
         if(uint64_t(p.w)!=0ul) t*=p.w.v[i];
         if(p.residual!=0) t+=p.y.v[base+i];
         p.y.v[base+i]=t;

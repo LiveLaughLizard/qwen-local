@@ -258,3 +258,50 @@ fn prefill_parity() -> Result<()> {
     d.step(91, 4224, true)?;
     Ok(())
 }
+
+// Synthetic history isolates decode cost without timing prompt processing.
+#[test]
+#[ignore = "requires AMD_ENGINE_MODEL and an idle GPU"]
+fn decode_speed() -> Result<()> {
+    let m = Model::open(std::env::var("AMD_ENGINE_MODEL")?)?;
+    validate(&m)?;
+    let gpu = Gpu::new()?;
+    let mut d = Decoder::new(&gpu, &m, MAX_CTX)?;
+    gpu.once(|r| {
+        for b in &d.cache {
+            r.fill(b, 0, b.size, 0);
+        }
+        r.barrier();
+    })?;
+    let chat = crate::Chat::new(&m)?;
+    let mut headers = crate::tools::Headers::new(&serde_json::Value::Null, &chat.tok);
+    let pos = 15540;
+    for j in 0..6 {
+        d.step(91, pos + j, true)?;
+    }
+    let start = std::time::Instant::now();
+    let mut sample_time = 0.;
+    let mut token = 91;
+    for j in 0..40 {
+        let logits = d.step(token, pos + 6 + j, true)?;
+        let t = std::time::Instant::now();
+        token = headers.sample(&logits, &engine::sample::SampleParams::greedy());
+        sample_time += t.elapsed().as_secs_f64();
+    }
+    let duration = start.elapsed().as_secs_f64();
+    eprintln!(
+        "decode {:.2} tok/s, {:.2} ms/token incl sampling {:.2} ms",
+        40. / duration,
+        25. * duration,
+        25. * sample_time
+    );
+    let start = std::time::Instant::now();
+    for j in 0..16 {
+        d.submit(&[91], pos + 46 + j)?;
+    }
+    eprintln!(
+        "GPU + embedding {:.2} ms",
+        start.elapsed().as_secs_f64() * 62.5
+    );
+    Ok(())
+}

@@ -214,6 +214,7 @@ fn generate(
     let mut pending = Vec::new();
     let mut reason = "length";
     let mut count = 0;
+    let decoding = std::time::Instant::now();
     for i in 0..req.max {
         if cancelled() {
             return Err("cancelled".into());
@@ -266,6 +267,15 @@ fn generate(
     }
     if !pending.is_empty() {
         emit(&String::from_utf8_lossy(&pending))?
+    }
+    // The last prompt token provided the first set of logits.
+    if count > 1 {
+        let seconds = decoding.elapsed().as_secs_f64();
+        eprintln!(
+            "decode: {} steps in {seconds:.2}s ({:.1} tok/s)",
+            count - 1,
+            (count - 1) as f64 / seconds
+        );
     }
     Ok((count, reason, reply.call))
 }

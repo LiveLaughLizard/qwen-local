@@ -57,6 +57,17 @@ impl Headers {
     }
     pub fn sample(&mut self, logits: &[f32], params: &engine::sample::SampleParams) -> u32 {
         if !self.active {
+            // Decoder logits are finite. With no penalties, greedy selection
+            // needs only the first maximum, even when top-k or top-p is set.
+            if params.temp <= 0. && params.n_hist == 0 {
+                let mut best = 0;
+                for (i, value) in logits.iter().enumerate().skip(1) {
+                    if value.total_cmp(&logits[best]).is_gt() {
+                        best = i;
+                    }
+                }
+                return best as u32;
+            }
             return engine::sample::reference(logits, params).token;
         }
         let mut choices: Vec<_> = self
@@ -225,6 +236,7 @@ mod tests {
         let params = engine::sample::SampleParams::greedy();
         let ids: Vec<_> = (0..4).map(|_| h.sample(&scores, &params)).collect();
         assert_eq!(ids, [1, 3, 0, 4]);
+        assert_eq!(h.sample(&[0., 2., 2.], &params), 1);
         h.restart();
         assert_eq!(h.sample(&scores, &params), 1);
     }

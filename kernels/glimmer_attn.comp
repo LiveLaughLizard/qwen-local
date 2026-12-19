@@ -16,9 +16,11 @@ void main(){
     uint h=gl_WorkGroupID.x, lane=gl_SubgroupInvocationID, wave=gl_SubgroupID;
     uint col=gl_WorkGroupID.y, split=gl_WorkGroupID.z;
     uint end=p.pos.v[0]+col+1;
-    uint start=p.mode==1 ? end-min(end,2048u) : split*TILE;
+    uint n=p.mode==1 ? min(end,2048u) : end;
+    uint tile=tile_size(n);
+    uint start=end-n+split*tile;
     if(start>=end) return;
-    end=min(end,start+TILE);
+    end=min(end,start+tile);
     uint d=h*128+4*lane;
     vec4 q,acc=vec4(0);
     for(uint j=0;j<4;j++) q[j]=p.q.v[col*4096+d+j];

@@ -4,7 +4,9 @@
 layout(local_size_x=32) in;
 void main(){
     uint h=gl_WorkGroupID.x, col=gl_WorkGroupID.y, lane=gl_LocalInvocationIndex;
-    uint n=(p.pos.v[0]+col)/TILE+1;
+    uint count=p.pos.v[0]+col+1;
+    if(p.mode==1) count=min(count,2048u);
+    uint n=(count-1)/tile_size(count)+1;
     float hi=-1e30,den=0;
     vec4 acc=vec4(0);
     for(uint s=0;s<n;s++){
