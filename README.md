@@ -33,6 +33,12 @@ make serve-fast
 
 Run `make build-fast` again after changing patches. The launcher prefers this build, then `~/workspace/glimmer-bench/build/bin/llama-server`, then `llama-server` on PATH. Set `LLAMA_SERVER` to override the selection. External builds need Vulkan, Glimmer and draft-dflash2 support and use their own checkpoint defaults.
 
+### Faster first replies in Mage
+
+After building and starting the local fast server, use Mage’s `/effort` picker and select **minimal**, or use `-e minimal` on the Mage command line. On the OpenAI chat endpoint, send `"reasoning_effort": "minimal"`. This opts into an experimental reasoning strength of 2. The regular **low** setting uses 8 and remains the default. More difficult work may benefit from a higher setting. Glimmer has no native off mode, so the local build maps `none` and `off` to low.
+
+To verify the effort settings without running inference, use `python3 tools/glimmer/test-effort.py`. To measure first visible text, run `python3 tools/glimmer-speed.py --stream --effort minimal --checks --python-checks` on an idle server. This replaces the cached conversation. For a simulated tool exchange, use `python3 tools/glimmer/test-tools.py --effort minimal`. It supplies synthetic file contents and never executes the tool.
+
 ## Native server context
 
 The limit includes the rendered template, conversation and generated tokens. The API reports the active limit in `GET /v1/models`, accepts JSON bodies up to 16 MiB and clamps generation to the remaining tokens.

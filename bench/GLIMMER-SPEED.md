@@ -172,3 +172,34 @@ The combined rates were 92.4 and 89.9 tok/s. Always using 15 scored 63.7
 combined and 234.5 on the edit. Reducing seven to three after two poor
 rounds gave 90.0 combined. Fixed seven measured 94.8 before and after
 this sweep. These are exploratory runs, some overlapping a CPU build.
+
+## Visible latency and Mage effort
+
+The pinned Glimmer template chooses strength 512 if its effort field is absent.
+llama.cpp removes that field for `none` and `off`. This caused all four tasks
+to reach their output limits before showing text on an unpatched run.
+The local build defaults the embedded Glimmer template to strength 8 and
+accepts `minimal` at strength 2. Explicit low, medium, high and xhigh render
+8, 32, 256 and 512. Higher levels may help harder tasks.
+
+```sh
+python3 tools/glimmer/test-effort.py
+python3 tools/glimmer-speed.py --stream --effort minimal --checks --python-checks
+python3 tools/glimmer-speed.py --stream --effort minimal --repeat 2
+python3 tools/glimmer-speed.py --stream --effort low --repeat 2
+python3 tools/glimmer/test-tools.py --effort minimal --rows 1000
+```
+
+A pair of runs per setting measured **114.2 tok/s for minimal and 94.0 for low**
+across four tasks. A separate minimal run reached 117.4 tok/s and passed all
+18 checks. First visible text took 0.57 s on Python, 1.33 s on prose, 0.64 s
+on Rust and 1.07 s on the edit. A null `first_visible_s` means no nonblank
+answer text arrived before the limit. Output speed includes reasoning.
+The checks cover short calculations and Python output, with limited evidence
+about complex code quality. A system instruction at experimental strength 1
+missed a sum of squares that strength 8 got right.
+
+In the synthetic tool exchange with 1,000 index entries, minimal took 28.28 s
+through the first complete tool call on a 21,691-token cold prompt. The two
+answers after simulated file reads took 0.47 s and 0.33 s. Low took 28.70 s,
+0.58 s and 0.40 s. The second tool result changed the answer in both runs.

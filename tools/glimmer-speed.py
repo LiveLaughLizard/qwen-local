@@ -38,9 +38,48 @@ CHECKS = [
     ("In Python what does print(sum(x*x for x in range(10) if x%3==1)) output?", "66"),
     ("In Python what does print(-11//3, -11%3) output?", "-4 1"),
 ]
+PYTHON_CHECKS = [
+    ('"minimum viable"[::-3]', "ea mi"),
+    ("divmod(-71, 9)", "(-8, 1)"),
+    ('len(set("abracadabra") ^ set("barometer"))', "6"),
+    ("sum(a*b for a,b in zip([3,-8,4],[2,5,-7]))", "-62"),
+    ("sum(i**2 for i in range(12) if i%4 != 1)", "399"),
+    ("sorted([11,23,18,5,14],key=lambda n:n%6)", "[18, 14, 11, 23, 5]"),
+    ("[i*j for i in range(2,5) for j in range(i) if (i+j)%2==0]", "[0, 3, 0, 8]"),
+    ("((0x5A | 0x34) << 1) & 0xCE", "204"),
+    ("sum(1 for x in range(25) if x%3==0 or x%5==0)", "12"),
+    ('"aaaaabaaaab".count("aa")', "4"),
+    ("list(range(19, -7, -5))[1::2]", "[14, 4, -6]"),
+    ("bool([] or [0]) and (2**3**2 % 100)", "12"),
+]
 
 
-def query(port, msg, limit, timeout=180):
+def read_stream(response, start):
+    first = None
+    parts = []
+    finish = None
+    timings = {}
+    for line in response:
+        if not line.startswith(b"data: "):
+            continue
+        if line.strip() == b"data: [DONE]":
+            break
+        chunk = json.loads(line[6:])
+        if "error" in chunk:
+            raise RuntimeError(chunk["error"])
+        timings = chunk.get("timings") or timings
+        for choice in chunk.get("choices", []):
+            content = choice.get("delta", {}).get("content") or ""
+            if first is None and content.strip():
+                first = round(time.monotonic() - start, 3)
+            parts.append(content)
+            finish = choice.get("finish_reason") or finish
+    if finish is None:
+        raise RuntimeError("Stream closed without a finish reason")
+    return "".join(parts), finish, timings, first
+
+
+def query(port, msg, limit, timeout=180, *, stream=False, effort=None, budget=None, strength=None):
     body = dict(
         model="Muse-Glimmer-1.5-30B",
         messages=[dict(role="user", content=msg)],
@@ -49,6 +88,15 @@ def query(port, msg, limit, timeout=180):
         max_tokens=limit,
         cache_prompt=False,
     )
+    if strength is not None:
+        body["messages"].insert(0, dict(role="system", content=f"Reasoning strength: {strength}."))
+    if effort is not None:
+        body["reasoning_effort"] = effort
+    if budget is not None:
+        body["reasoning_budget_tokens"] = budget
+    if stream:
+        body["stream"] = True
+        body["stream_options"] = {"include_usage": True}
     request = urllib.request.Request(
         f"http://127.0.0.1:{port}/v1/chat/completions",
         data=json.dumps(body).encode(),
@@ -56,17 +104,23 @@ def query(port, msg, limit, timeout=180):
     )
     start = time.monotonic()
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        result = json.load(response)
+        if stream:
+            visible, finish, timings, first = read_stream(response, start)
+        else:
+            result = json.load(response)
+            choice = result["choices"][0]
+            visible = choice["message"].get("content") or ""
+            finish = choice["finish_reason"]
+            timings = result.get("timings")
     elapsed = time.monotonic() - start
-    choice = result["choices"][0]
-    visible = choice["message"].get("content") or ""
-    if "timings" not in result:
+    if not timings:
         raise SystemExit("Expected llama.cpp server timings. Use make serve-fast.")
     return visible, dict(
         elapsed=round(elapsed, 3),
-        finish=choice["finish_reason"],
+        finish=finish,
         user_chars=len(visible),
-        **result["timings"],
+        **({"first_visible_s": first} if stream else {}),
+        **timings,
     )
 
 
@@ -83,8 +137,17 @@ def main():
         help="append a cold Python prompt with N filler tokens (repeatable)",
     )
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--stream", action="store_true", help="measure first visible text")
+    effort = parser.add_mutually_exclusive_group()
+    effort.add_argument("--effort", choices=["none", "off", "minimal", "low", "medium", "high", "xhigh"])
+    effort.add_argument("--strength", type=int, choices=[1, 2, 4, 8], help="experimental system instruction")
+    parser.add_argument("--budget", type=int, help="request a reasoning token budget")
     parser.add_argument("--checks", action="store_true", help="run six exact-answer checks")
+    parser.add_argument("--python-checks", action="store_true", help="run 12 Python output checks")
     args = parser.parse_args()
+    options = dict(stream=args.stream, effort=args.effort, budget=args.budget, strength=args.strength)
+    if args.budget is not None and args.budget < 0:
+        parser.error("--budget must be nonnegative")
     if args.repeat < 1:
         parser.error("--repeat must be positive")
     if any(n < 1 or n > 130000 for n in args.padding):
@@ -98,7 +161,8 @@ def main():
     decode_ms = 0.0
     for run in range(args.repeat):
         for name, msg, limit in cases:
-            _, stats = query(args.port, msg, limit, timeout=1200 if name.startswith("padded") else 180)
+            timeout = 1200 if name.startswith("padded") else 180
+            _, stats = query(args.port, msg, limit, timeout=timeout, **options)
             print(json.dumps(dict(case=name, run=run, **stats)), flush=True)
             if name.startswith("padded"):
                 print(
@@ -112,11 +176,20 @@ def main():
                 decode_ms += stats["predicted_ms"]
     if decode_ms:
         print(f"Four-task decode rate {1000 * steps / decode_ms:.1f} tok/s", file=sys.stderr)
-    if args.checks:
-        for i, (msg, answer) in enumerate(CHECKS):
-            text, stats = query(args.port, msg + " Reply only with the result, without markdown.", 256)
-            passed = text.replace(" ", "").strip() == answer.replace(" ", "")
-            print(json.dumps(dict(case=f"check{i}", passed=passed, **stats)), flush=True)
+    checks = [(f"check{i}", msg, answer, 256) for i, (msg, answer) in enumerate(CHECKS)] if args.checks else []
+    if args.python_checks:
+        checks.extend(
+            (f"check-python-{i}", f"In Python 3, what does print({expr}) output?", answer, 512)
+            for i, (expr, answer) in enumerate(PYTHON_CHECKS)
+        )
+    failures = 0
+    for label, msg, answer, limit in checks:
+        text, stats = query(args.port, msg + " Reply only with the result, without markdown.", limit, **options)
+        passed = text.strip().replace(", ", ",") == answer.replace(", ", ",")
+        failures += int(not passed)
+        print(json.dumps(dict(case=label, passed=passed, **stats)), flush=True)
+    if failures:
+        raise SystemExit(f"{failures} exact-answer checks failed")
 
 
 if __name__ == "__main__":

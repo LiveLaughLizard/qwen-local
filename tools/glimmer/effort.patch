@@ -1,0 +1,20 @@
+--- a/common/chat.cpp
++++ b/common/chat.cpp
+@@ -1025,4 +1025,17 @@
+         if (str) {
+             default_template_src  = str;
++            // The Glimmer template falls back to xhigh when the server removes
++            // the effort key for none/off. Use its low setting in that case.
++            const std::string glimmer_map =
++                "reasoning_effort_map = {'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512}";
++            if (default_template_src.find(glimmer_map) != std::string::npos) {
++                string_replace_all(default_template_src, "reasoning_effort | default('xhigh', true)",
++                                                         "reasoning_effort | default('low', true)");
++                // Offer a shorter, opt-in reasoning mode to OpenAI clients.
++                string_replace_all(default_template_src, glimmer_map,
++                    "reasoning_effort_map = {'minimal': 2, 'low': 8, 'medium': 32, 'high': 256, 'xhigh': 512}");
++                string_replace_all(default_template_src, "Expected one of: low, medium, high, xhigh.",
++                                                         "Expected one of: minimal, low, medium, high, xhigh.");
++            }
+             has_explicit_template = true;
+         }
