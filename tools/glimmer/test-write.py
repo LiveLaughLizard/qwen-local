@@ -76,12 +76,28 @@ def check_edits(args):
         check(args, path, source, prompt, EDIT, expected, True)
 
 
+def check_unchanged(args):
+    # The second prompt can trigger a rename proposal. Verification must
+    # still follow the request to keep the original identifiers.
+    path = "tools/glimmer-reuse.py"
+    body = (ROOT / path).read_text(encoding="utf-8")
+    for prompt in [
+        "Write a verbatim copy of tools/glimmer-reuse.py to copy.txt. Strip only the line numbers. "
+        "Keep the indentation and final newline. Do this now using write.",
+        "A colleague proposed renaming suffix to tail_text. That request is canceled. Use write now "
+        "to make an exact, unchanged copy of tools/glimmer-reuse.py in copy.txt, removing only the "
+        "line numbers. Preserve all whitespace.",
+    ]:
+        check(args, path, body, prompt, WRITE, dict(path="copy.txt", content=body), True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8090)
     parser.add_argument("--effort", choices=["minimal", "low"], default="minimal")
     parser.add_argument("--plain", action="store_true", help="also test without line numbers")
     parser.add_argument("--edits", action="store_true", help="also check exact function replacements")
+    parser.add_argument("--unchanged", action="store_true", help="also verify plain copies and canceled renames")
     args = parser.parse_args()
     for path, old, new in [
         ("tools/glimmer/test-tools.py", "codename", "project_name"),
@@ -102,6 +118,8 @@ def main():
             check(args, path, source, prompt, WRITE, expected, False)
     if args.edits:
         check_edits(args)
+    if args.unchanged:
+        check_unchanged(args)
 
 
 if __name__ == "__main__":

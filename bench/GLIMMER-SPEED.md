@@ -635,3 +635,76 @@ columns spent about 6 ms in the draft graph alone. Timings vary
 with profiling overhead, but improving verification alone would
 leave very little margin. More accepted tokens per round are
 especially important for fresh prose and code.
+
+## Fresh answers and source reuse
+
+Breaking out the complete minimal-effort run above gives a clearer
+picture of new answers. The following includes each response through
+its stop token. Each group uses total tokens divided by total time.
+
+| Tasks | Generated tok/s during decode | Visible tok/s end to end |
+|---|---:|---:|
+| Python and Rust | 129.4 | 120.9 |
+| Prose | 86.8 | 76.6 |
+| All three fresh answers | 112.9 | 103.8 |
+| Repeated edit | 404.0 | 197.5 |
+
+Python averaged 5.97 tokens per verification round and Rust 5.44.
+At the same acceptance, reaching 200 generated tok/s would require
+29.8 ms and 27.2 ms respectively. Prose averaged 3.50 tokens per
+round and would need 17.5 ms, below the time to read the weights
+once at nominal peak bandwidth. These estimates apply to the given
+answers, with the same round boundaries and draft policy.
+
+## Exploiting repeated Q4_K scales
+
+A full scan of the installed GGUFs found 108,802,304 Q4_K blocks in
+the target and 9,984,000 in the assistant. Each 256-weight block has
+eight identical six-bit scale values and eight identical six-bit minimum
+multipliers. The values vary from block to block. This is consistent
+with the [model card's group size of 256](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B).
+
+An isolated shader used the first pair for all eight subgroups of each
+regular Q4_K matrix-vector product. The test harness replicated one
+pair across all eight subgroups before both CPU and GPU evaluation.
+All 24 cases passed. Both builds passed 18 answer checks and averaged
+4.63 tokens per round over two short minimal runs each.
+
+| Shader | ms per round | Mixed tok/s |
+|---|---:|---:|
+| Standard | 41.16 | 112.4 |
+| First pair only | 40.65 | 113.8 |
+
+This shortcut would compute incorrect products on arbitrary Q4_K
+weights. The small observed difference does not justify a separate
+launcher and validation step. The server keeps the general shader.
+
+## Proposing a renamed file
+
+When the prompt before a numbered file mentions a change like
+`old_name to new_name`, the server constructs a second candidate
+by replacing repeated whole identifiers. If lookup in the original
+file fails, a 12-token suffix match can start a proposal from that
+candidate. The target still sees the unmodified prompt. Candidates
+are cleared at the start of each request.
+
+| Numbered file task | Earlier lookup | With rename candidate | Earlier total | New total |
+|---|---:|---:|---:|---:|
+| Three simulated writes | 283.1 tok/s | 330.6 tok/s | 15.92 s | 14.53 s |
+| Two function edits | 266.5 tok/s | 291.0 tok/s | 10.79 s | 10.24 s |
+
+The rates count generated tokens during decode. Total times include
+prompts. All five calls matched their expected arguments. Two further
+checks preserved the original file exactly, including when a proposed
+rename was canceled. Run `python3 tools/glimmer/test-write.py --edits --unchanged`
+to check all seven cases. A shorter 10-token trigger on the original
+file alone measured 285.6 and 279.3 tok/s and was discarded.
+
+In a separate isolated Mage CLI session with read and list enabled,
+the assistant read a copy of `tools/glimmer/test-tools.py` and returned
+the file with `codename` renamed to `project_name`. The 986 visible
+answer tokens took 8.21 s cold and 5.19 s on repeat, including both
+model requests and the read. This gives 120.1 and 190.1 visible tok/s.
+The CLI answer matched after trimming outer whitespace. Both warm
+requests evaluated five prompt tokens each. The second warm request
+spent 4.28 s decoding, including reasoning.

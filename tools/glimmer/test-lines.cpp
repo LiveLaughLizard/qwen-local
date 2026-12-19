@@ -17,4 +17,22 @@ int main() {
     assert(glimmer_numbered_lines(first + "end\n" + second) == body + "x\ny\nz\n");
     assert(glimmer_numbered_lines(second + first) == "x\ny\nz\n" + body);
     assert(glimmer_numbered_lines("     1\t🙂\n     2\t1\n     3\t    \n") == "🙂\n1\n    \n");
+
+    const std::string code = "old\nold_id oldest old2 aold\ncall(old)";
+    const std::string renamed = "new_name\nold_id oldest old2 aold\ncall(new_name)";
+    assert(glimmer_renamed_lines("rename old to new_name.", code) == renamed);
+    assert(glimmer_renamed_lines("change 'old' to `new_name` and write to output.txt", code) == renamed);
+    assert(glimmer_renamed_lines("change \"old\" to \"new_name\"", code) == renamed);
+    assert(glimmer_renamed_lines("rename old to new_name\told to ignore", code) == renamed);
+    assert(glimmer_renamed_lines("old to new_name", "old xold older old_").empty());
+    assert(glimmer_renamed_lines("old to old", code).empty());
+    assert(glimmer_renamed_lines("old to ", code).empty());
+    assert(glimmer_renamed_lines(" to old", code).empty());
+    assert(glimmer_renamed_lines("rename nothing", code).empty());
+    assert(glimmer_renamed_lines("x to y", "x x x").empty());
+    assert(glimmer_renamed_lines("old to " + std::string(81, 'a'), code).empty());
+    std::string many;
+    for (int i = 0; i < 513; ++i) many += "old ";
+    assert(glimmer_renamed_lines("old to new", many).empty());
+    assert(glimmer_renamed_lines("old to new", code + std::string(131072, ' ')).empty());
 }

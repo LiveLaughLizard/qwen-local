@@ -1,0 +1,93 @@
+--- a/common/glimmer-lines.h
++++ b/common/glimmer-lines.h
+@@ -37,2 +37,46 @@
+     return result;
+ }
++
++// If a request mentions "old to new", try the renamed file as a second
++// source. A false match costs a verification pass. Only the target chooses
++// output tokens. Bound the search and skip single-use identifiers.
++static std::string glimmer_renamed_lines(const std::string & prompt, const std::string & lines) {
++    auto ident = [](char c) {
++        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
++               (c >= '0' && c <= '9') || c == '_';
++    };
++    auto quote = [](char c) { return c == '\'' || c == '"' || c == '`'; };
++    size_t pos = prompt.find('\t');
++    for (int i = 0; i < 24; ++i) {
++        pos = prompt.rfind(" to ", pos);
++        if (pos == std::string::npos || !pos) break;
++        size_t a = pos, b = pos + 4;
++        --pos;
++        if (quote(prompt[a - 1])) --a;
++        if (b < prompt.size() && quote(prompt[b])) ++b;
++        size_t left = a, right = b;
++        while (left && ident(prompt[left - 1])) --left;
++        while (right < prompt.size() && ident(prompt[right])) ++right;
++        if (a - left < 3 || right == b || right - b > 80 || a - left > 80) continue;
++        const auto old = prompt.substr(left, a - left);
++        const auto next = prompt.substr(b, right - b);
++        if (old == next) continue;
++
++        std::string proposal;
++        size_t start = 0, hits = 0;
++        for (size_t j = 0; (j = lines.find(old, j)) != std::string::npos; j += old.size()) {
++            const size_t end = j + old.size();
++            if ((j && ident(lines[j - 1])) || (end < lines.size() && ident(lines[end]))) continue;
++            proposal.append(lines, start, j - start);
++            proposal += next;
++            start = end;
++            if (++hits > 512 || proposal.size() > 131072) return {};
++        }
++        if (hits >= 2) {
++            proposal.append(lines, start);
++            if (proposal.size() > 131072) return {};
++            return proposal;
++        }
++    }
++    return {};
++}
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -2494,4 +2494,5 @@
+     const llama_context * target;
+     std::vector<llama_tokens> sources;
++    std::vector<llama_tokens> variants;
+
+     common_speculative_impl_ngram_simple(
+@@ -2503,4 +2504,5 @@
+         , target(params.draft.ctx_tgt)
+         , sources(n_seq)
++        , variants(n_seq)
+     {
+         SPC_TRC("%s", "adding speculative implementation 'ngram-simple'\n");
+@@ -2512,4 +2514,5 @@
+         auto & source = sources[seq_id];
+         source.clear();
++        variants[seq_id].clear();
+         if (!target || config.size_ngram != 32 || config.size_mgram != 127 || prompt.size() < 160) {
+             return;
+@@ -2520,5 +2523,9 @@
+         if (text.find('\t') == std::string::npos) return;
+         const auto lines = glimmer_numbered_lines(text);
+-        if (!lines.empty()) source = common_tokenize(target, lines, false);
++        if (!lines.empty()) {
++            source = common_tokenize(target, lines, false);
++            const auto renamed = glimmer_renamed_lines(text, lines);
++            if (!renamed.empty()) variants[seq_id] = common_tokenize(target, renamed, false);
++        }
+     }
+
+@@ -2544,4 +2551,12 @@
+                 *dp.result = common_ngram_simple_draft(config, source, dp.id_last);
+                 source.resize(size);
++                // Try a shorter match on the alternative after a changed identifier.
++                auto & variant = variants[seq_id];
++                if (dp.result->empty() && !variant.empty()) {
++                    const auto len = variant.size();
++                    variant.insert(variant.end(), dp.prompt->end() - 47, dp.prompt->end());
++                    *dp.result = common_ngram_simple_draft({12, 127}, variant, dp.id_last);
++                    variant.resize(len);
++                }
+             }
+         }
