@@ -365,3 +365,24 @@ These are comparisons of working configurations. ROCm used a smaller
 prompt batch to fit VRAM and was built before the isolated-edit fallback.
 The mixed prompts can yield different continuations. The measured rates
 favor keeping Vulkan for this workload.
+
+## Larger assistant
+
+The [Unsloth Q8_0 draft](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/tree/main/dflash)
+used about 1 GiB more space than the usual Q4_K_M draft. Both files were
+tested intact. Even some full-precision tensors differed between the two
+files, so this tests the available assistants as a whole.
+
+For this comparison the target stayed at 131,072 tokens, batch and
+microbatch were both 32, draft microbatch was 16, and speculation was
+DFlash2 only with seven proposals. Both used the same main model,
+Vulkan build, greedy sampling and minimal effort. These small batches
+left about 1 GB free with Q8_0 loaded but slowed prompt processing.
+
+| Assistant | Mixed decode tok/s | Tokens per round | ms per round |
+|---|---:|---:|---:|
+| Q4_K_M | 110.4 | 4.32 | 39.16 |
+| Q8_0 | 106.7 | 4.37 | 40.96 |
+
+Two runs per assistant and six short checks each. All checks passed.
+The extra accepted tokens did not compensate for the slower rounds.
