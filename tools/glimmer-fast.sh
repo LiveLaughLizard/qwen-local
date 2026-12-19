@@ -12,7 +12,7 @@ elif [[ -x target/glimmer-fast/bin/llama-server ]]; then
     # On long matches, let the target verify a copied span in one batch.
     # Fall back to seven DFlash2 proposals for new text.
     spec=ngram-simple,draft-dflash2
-    options+=(--spec-ngram-simple-size-n 16 --spec-ngram-simple-size-m 127)
+    options+=(--spec-ngram-simple-size-n 32 --spec-ngram-simple-size-m 127)
 elif [[ -x $HOME/workspace/glimmer-bench/build/bin/llama-server ]]; then
     server="$HOME/workspace/glimmer-bench/build/bin/llama-server"
 else

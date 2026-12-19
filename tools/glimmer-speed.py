@@ -81,7 +81,7 @@ def read_stream(response, start):
 
 
 def edit_cases():
-    """Sparse changes with long unchanged spans, distinct from the field rename."""
+    """Two sparse edits and three repeated renames with known full answers."""
     rows = [
         f'  {{ id: {i}, path: "/api/v{i % 4 + 1}/items/{i * 37}", retries: {i % 5 + 1} }},'
         for i in range(56)
@@ -106,6 +106,14 @@ def edit_cases():
             + render(rows)
         )
         yield name, prompt, render(expected)
+
+    source = "\n".join(f"const row{i} = {{ id: {i}, elapsed: {i * 37} }};" for i in range(75))
+    for label, field in [("suffix", "elapsedMs"), ("replace", "duration"), ("multi", "requestLatencyMs")]:
+        prompt = (
+            f"Return only the updated TypeScript code. Rename the field 'elapsed' to '{field}' "
+            f"everywhere. No markdown fences.\n{source}"
+        )
+        yield label, prompt, source.replace("elapsed", field)
 
 
 def query(port, msg, limit, timeout=180, *, stream=False, effort=None, budget=None, strength=None,
@@ -178,7 +186,7 @@ def main():
     parser.add_argument("--budget", type=int, help="request a reasoning token budget")
     parser.add_argument("--checks", action="store_true", help="run six exact-answer checks")
     parser.add_argument("--python-checks", action="store_true", help="run 12 Python output checks")
-    parser.add_argument("--edits", action="store_true", help="also check two full-file edits")
+    parser.add_argument("--edits", action="store_true", help="also check five full-file edits")
     args = parser.parse_args()
     options = dict(stream=args.stream, effort=args.effort, budget=args.budget, strength=args.strength,
                    temperature=args.temperature, seed=args.seed)

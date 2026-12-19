@@ -257,14 +257,15 @@ decoded at 104.5 tok/s.
 ## Full-file edits
 
 Run `python3 tools/glimmer-speed.py --stream --effort minimal --edits` to
-check two synthetic 56-row TypeScript files. One needs a single field
-updated and the other needs four updates spread across the file. The test
+check two sparse edits and three repeated renames. The first two files
+have 56 data rows with one or four updates. The other three have 75 rows
+and change a field name to one of three different lengths. The test
 requires a normal stop and compares the entire response after stripping
 outer whitespace. The edits are separate from the four-task average.
 
 The local build tries llama.cpp's ngram-simple lookup before DFlash2.
-It matches 16 tokens and proposes up to 127 continuation tokens. The target
-checks every proposal. The following runs used a cold prompt for each edit.
+The first comparison used a 16-token match and a cold prompt for each edit.
+Glimmer verifies every proposed token before the server emits it.
 
 | Maximum copied tokens | One change | Four changes | End-to-end seconds | Four-task tok/s |
 |---|---:|---:|---:|---:|
@@ -275,5 +276,35 @@ checks every proposal. The following runs used a cold prompt for each edit.
 All six files matched. The two edits combined reached 440 tok/s at 127
 tokens. The time to first visible text stayed around 2.4 seconds. A match
 whose continuation differs from the desired answer can waste verification
-work. On the deployed build, both edits, all 18 short answer checks, five
-prompt reuse checks and the simulated tool exchange passed.
+work. In a longer suffix rename the 16-token matcher repeatedly copied the
+wrong continuation and fell to 78 tok/s.
+
+The launcher now requires 32 matching tokens. If an exact match is missing,
+the patched lookup searches the last 8,192 tokens for evidence of a repeated
+replacement in the latest 48 tokens. It tests up to 24 candidate alignments
+and requires at least two applications of the same edit. It can propose up to
+127 tokens, subject to normal model verification. Without a match it falls
+back to the seven-token DFlash2 draft.
+
+Run the CPU tests after `make build-fast` from the repo root inside `nix-shell`.
+
+```sh
+g++ -std=c++17 -O1 -g -fsanitize=address,undefined -D_GLIBCXX_ASSERTIONS \
+    -Itarget/glimmer-fast/bin/../../src/common tools/glimmer/test-edits.cpp \
+    -o target/glimmer-fast/test-edits
+target/glimmer-fast/test-edits
+```
+
+With the 32-token match and repeated-edit proposals, the five cold tests
+at minimal effort measured 444.9 tok/s combined during generation and
+24.45 seconds total including prompt processing. Each response stopped
+normally and matched the expected file. These synthetic inputs contain
+a lot of repetition.
+
+| Change | Decode tok/s | Total seconds |
+|---|---:|---:|
+| One field in 56 rows | 446.5 | 4.99 |
+| Four fields in 56 rows | 367.0 | 5.68 |
+| Add a suffix to a name in 75 rows | 474.7 | 4.63 |
+| Replace a name in 75 rows | 493.1 | 4.35 |
+| Replace with a longer name in 75 rows | 471.1 | 4.80 |

@@ -1,0 +1,100 @@
+--- /dev/null
++++ b/common/glimmer-edit.h
+@@ -0,0 +1,84 @@
++#pragma once
++
++#include <algorithm>
++#include <array>
++
++// Propose a continuation only after two instances of the same local edit
++// explain a suffix of the output. The target still verifies every token.
++static llama_tokens draft_repeated_edit(const llama_tokens & tokens, llama_token last, size_t cap) {
++    constexpr size_t window = 48;
++    if (tokens.size() < 2 * window || cap < 16) {
++        return {};
++    }
++
++    std::array<llama_token, window> recent;
++    const size_t base = tokens.size() - (window - 1);
++    std::copy(tokens.begin() + base, tokens.end(), recent.begin());
++    recent.back() = last;
++
++    // Bound both history scanning and the cost of highly repetitive text.
++    const size_t earliest = base > 8192 ? base - 8192 : 0;
++    unsigned attempts = 0;
++    llama_tokens out;
++    for (size_t skip : {0u, 4u, 8u}) {
++        for (size_t src = base - 40; src > earliest; --src) {
++            if (tokens[src] != recent[skip] ||
++                !std::equal(recent.begin() + skip, recent.begin() + skip + 5, tokens.begin() + src)) {
++                continue;
++            }
++            if (++attempts > 24) {
++                return {};
++            }
++
++            size_t x = src + 5;
++            size_t y = skip + 5;
++            while (y < window && x < base && tokens[x] == recent[y]) {
++                ++x;
++                ++y;
++            }
++            if (x + 20 >= base || y + 12 >= window) {
++                continue;
++            }
++
++            // Include the token before the mismatch as an anchor so an
++            // insertion always consumes at least one source token.
++            const size_t history = window - y + 1;
++            for (size_t removed = 0; removed <= 3; ++removed) {
++                for (size_t added = 0; added <= 3; ++added) {
++                    if (removed + added == 0 ||
++                        !std::equal(tokens.begin() + x + removed, tokens.begin() + x + removed + 4,
++                                    recent.begin() + y + added)) {
++                        continue;
++                    }
++                    out.clear();
++                    size_t hits = 0;
++                    size_t i = x - 1;
++                    while (i + removed < base && out.size() < history + cap) {
++                        const size_t start = out.size();
++                        if (std::equal(tokens.begin() + x - 1, tokens.begin() + x + removed, tokens.begin() + i)) {
++                            out.insert(out.end(), recent.begin() + y - 1, recent.begin() + y + added);
++                            if (out.size() <= history) {
++                                ++hits;
++                            }
++                            i += removed + 1;
++                        } else {
++                            out.push_back(tokens[i++]);
++                        }
++                        if (start < history) {
++                            const size_t stop = std::min(history, out.size());
++                            if (!std::equal(out.begin() + start, out.begin() + stop, recent.begin() + (y - 1 + start)) ||
++                                (stop == history && hits < 2)) {
++                                break;
++                            }
++                        }
++                    }
++                    if (hits >= 2 && out.size() >= history + 16) {
++                        const size_t end = std::min(out.size(), history + cap);
++                        return llama_tokens(out.begin() + history, out.begin() + end);
++                    }
++                }
++            }
++        }
++    }
++    return {};
++}
+--- a/common/ngram-map.cpp
++++ b/common/ngram-map.cpp
+@@ -3,2 +3,3 @@
+ #include "ngram-map.h"
++#include "glimmer-edit.h"
+
+@@ -92,3 +93,6 @@
+     if (match_pos == 0) {
++        if (n_draft_min == 32 && n_draft_max == 127) {
++            return draft_repeated_edit(tokens, sampled, n_draft_max);
++        }
+         return draft_tokens;
+     }
