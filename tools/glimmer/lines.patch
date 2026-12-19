@@ -1,0 +1,94 @@
+--- /dev/null
++++ b/common/glimmer-lines.h
+@@ -0,0 +1,38 @@
++#pragma once
++
++#include <string>
++
++// Mage read returns lines in cat -n format. Extract consecutive runs for
++// speculative lookup only. Never modify the actual prompt or the KV cache.
++static std::string glimmer_numbered_lines(const std::string & text) {
++    std::string result;
++    size_t run = 0;
++    size_t start = 0;
++    unsigned previous = 0;
++    for (size_t at = 0; at < text.size();) {
++        const size_t nl = text.find('\n', at);
++        if (nl == std::string::npos) break;
++        unsigned number = 0;
++        if (nl - at >= 7 && text[at + 6] == '\t') {
++            size_t pos = at;
++            while (pos < at + 6 && text[pos] == ' ') ++pos;
++            for (; pos < at + 6 && text[pos] >= '0' && text[pos] <= '9'; ++pos) {
++                number = number * 10 + (text[pos] - '0');
++            }
++            if (pos != at + 6) number = 0;
++        }
++        if (!number || number != previous + 1) {
++            if (run < 3) result.resize(start);
++            start = result.size();
++            run = 0;
++        }
++        if (number) {
++            result.append(text, at + 7, nl - at - 6);
++            ++run;
++        }
++        previous = number;
++        at = nl + 1;
++    }
++    if (run < 3) result.resize(start);
++    return result;
++}
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -8,4 +8,5 @@
+ #include "ngram-cache.h"
+ #include "ngram-map.h"
++#include "glimmer-lines.h"
+ #include "ngram-mod.h"
+ #include "sampling.h"
+@@ -2491,4 +2492,6 @@
+     // shared across all sequences
+     common_ngram_simple_config config;
++    const llama_context * target;
++    std::vector<llama_tokens> sources;
+
+     common_speculative_impl_ngram_simple(
+@@ -2498,4 +2501,6 @@
+         , params(params.ngram_simple)
+         , config(config)
++        , target(params.draft.ctx_tgt)
++        , sources(n_seq)
+     {
+         SPC_TRC("%s", "adding speculative implementation 'ngram-simple'\n");
+@@ -2504,6 +2509,16 @@
+     }
+
+-    void begin(llama_seq_id /*seq_id*/, const llama_tokens & /*prompt*/) override {
+-        // noop
++    void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
++        auto & source = sources[seq_id];
++        source.clear();
++        if (!target || config.size_ngram != 32 || config.size_mgram != 127 || prompt.size() < 160) {
++            return;
++        }
++        const size_t count = std::min<size_t>(prompt.size(), 16384);
++        const llama_tokens tail(prompt.end() - count, prompt.end());
++        const auto text = common_detokenize(target, tail);
++        if (text.find('\t') == std::string::npos) return;
++        const auto lines = glimmer_numbered_lines(text);
++        if (!lines.empty()) source = common_tokenize(target, lines, false);
+     }
+
+@@ -2523,4 +2538,11 @@
+
+             *dp.result = common_ngram_simple_draft(config, *dp.prompt, dp.id_last);
++            auto & source = sources[seq_id];
++            if (dp.result->empty() && source.size() >= 128 && dp.prompt->size() >= 47) {
++                const auto size = source.size();
++                source.insert(source.end(), dp.prompt->end() - 47, dp.prompt->end());
++                *dp.result = common_ngram_simple_draft(config, source, dp.id_last);
++                source.resize(size);
++            }
+         }
+     }

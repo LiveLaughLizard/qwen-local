@@ -19,14 +19,14 @@ READ = {
 }
 
 
-def query(args, messages, label):
+def query(args, messages, label, *, tools=None, limit=512):
     body = dict(
         model="Muse-Glimmer-1.5-30B",
         messages=messages,
-        tools=[READ],
+        tools=tools if tools is not None else [READ],
         temperature=0,
         seed=42,
-        max_tokens=512,
+        max_tokens=limit,
         cache_prompt=True,
         reasoning_effort=args.effort,
         stream=True,

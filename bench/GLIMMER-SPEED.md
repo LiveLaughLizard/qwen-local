@@ -386,3 +386,61 @@ left about 1 GB free with Q8_0 loaded but slowed prompt processing.
 
 Two runs per assistant and six short checks each. All checks passed.
 The extra accepted tokens did not compensate for the slower rounds.
+
+## Mage read → write
+
+Mage's read tool formats each line with a six-character line number and a
+tab. The write argument needs the original file contents. Those prefixes
+regularly interrupted the 32-token match even when the contents were unchanged.
+
+The patched server scans at most the last 16,384 prompt tokens once per
+request for runs of at least three consecutively numbered lines. It tokenizes
+a second copy without the prefixes. If normal lookup has no proposal, it
+tries that copy before DFlash2. Each sequence gets a separate copy, cleared
+on the next prompt. Glimmer receives the original prompt and verifies all
+proposals. The server leaves the client's line numbers, files and tool
+permissions alone.
+
+Run the CPU test and the simulated agent test on the patched build.
+
+```sh
+g++ -std=c++17 -O1 -g -fsanitize=address,undefined -D_GLIBCXX_ASSERTIONS \
+    -Itarget/glimmer-fast/bin/../../src/common tools/glimmer/test-lines.cpp \
+    -o target/glimmer-fast/test-lines
+target/glimmer-fast/test-lines
+python3 tools/glimmer/test-write.py --plain --edits
+```
+
+The Python test supplies a simulated read result for each of three test
+files and asks Glimmer to call write with a renamed identifier. It checks
+the destination and complete content in memory. The optional plain control
+omits line numbers. No tool calls are executed.
+
+| Input | Original tok/s | Patched tok/s | Original total | Patched total |
+|---|---:|---:|---:|---:|
+| Numbered | 177.2 | 282.9 | 21.84 s | 15.86 s |
+| Plain | 283.0 | 279.1 | 13.93 s | 14.07 s |
+
+These are single passes over the files at `6fe02d8`, alternating numbered
+and plain inputs. The prototype checked all 12 destinations and contents
+after stripping outer whitespace. The packaged test also checks outer
+whitespace. The rates include reasoning and exclude prompt processing.
+The wall times include both. Generating a whole file is particularly
+favorable for this optimization. A short edit tool call may copy very
+little text.
+
+A second comparison used the packaged tests, including the updated
+`test-tools.py` fixture. With `--edits`, the test also requests two
+single-function edits. It matches the entire `old_string` and `new_string`
+against the file and the expected rename. Both controls and patched runs
+passed all numbered cases.
+
+| Numbered input | Earlier tok/s | Packaged tok/s | Earlier total | Packaged total |
+|---|---:|---:|---:|---:|
+| Three writes | 165.6 | 287.6 | 23.32 s | 15.93 s |
+| Two function edits | 169.7 | 268.0 | 14.85 s | 10.77 s |
+
+The earlier build was serving while the next one compiled. These are short
+samples with different system load. Prompt processing alone took 5.78 and
+5.81 seconds for the writes and 4.08 and 3.99 for the edits, respectively.
+The packaged build also passed all three unnumbered controls.
