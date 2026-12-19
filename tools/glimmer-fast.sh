@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Separate llama.cpp backend for Glimmer's DFlash2 assistant.
 set -euo pipefail
+case ${1:-128k} in
+    128k) batches=(-c 131072 -b 1024 -ub 1024 --spec-draft-n-ubatch 128) ;;
+    256k) batches=(-c 262144 -b 128 -ub 128 --spec-draft-n-ubatch 32) ;;
+    *) echo "Expected 128k or 256k" >&2; exit 2 ;;
+esac
 options=()
 spec=draft-dflash2
 if [[ -n ${LLAMA_SERVER:-} ]]; then
@@ -39,7 +44,6 @@ fi
 # Keep draft workspace small while the target ingests large Mage prompts.
 exec "$server" "${options[@]}" -m "$AMD_ENGINE_MODEL" -md "$draft" --alias Muse-Glimmer-1.5-30B \
     --host "$HOST" --port "$PORT" --no-webui --no-warmup \
-    -c 131072 -np 1 -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -b 1024 -ub 1024 \
-    --spec-draft-n-ubatch 128 \
+    "${batches[@]}" -np 1 -ngl 99 -fa on -ctk q8_0 -ctv q8_0 \
     --spec-type "$spec" --spec-draft-n-max 7 --spec-draft-p-min 0 \
     --spec-draft-ngl 99 -ctkd q8_0 -ctvd q8_0 --reasoning-effort low --temp 0 --backend-sampling

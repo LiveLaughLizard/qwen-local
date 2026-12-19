@@ -587,3 +587,22 @@ for the project name. All three returned files matched the current contents
 after the rename and outer-whitespace trimming. The post-read request
 processed 1,025 tokens in each case. End-to-end visible rates were 139.8,
 141.3 and 165.0 tok/s. The original repository file stayed unchanged.
+
+## DFlash2 at 256K
+
+The XT allocated 262,144 slots with the full seven-token assistant and
+127-token lookup. The global Q8_0 cache grew from 884 to 1,768 MiB.
+The assistant uses sliding attention. Its KV allocation stayed at 23.91 MiB.
+The desktop and server together left 745 MiB free at the end of the
+256K test. Other desktop workloads can reduce this margin.
+
+| Context | Prompt batch | Draft microbatch | 4,267 prompt tokens | Four-task decode |
+|---|---:|---:|---:|---:|
+| 131,072 | 512 | 32 | 5.78 s | 114.5 tok/s |
+| 131,072 | 128 | 32 | 6.58 s | 110.7 tok/s |
+| 262,144 | 128 | 32 | 6.55 s | 110.9 tok/s |
+
+Each row is a single short run. The last row is available as
+`make serve-fast-256k`. Use `python3 tools/glimmer-speed.py --visible --effort minimal --padding 4096 --checks`
+to repeat the workload. All six checks passed at 256K. These runs don't
+measure speed or retrieval accuracy with a full context.
