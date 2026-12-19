@@ -255,18 +255,20 @@ pub fn normalize_messages(messages: &Json) -> Json {
 impl ChatTemplate {
     /// Glimmer uses a BOS token and explicit assistant recipients. Direct text
     /// mode selects the user recipient before sampling the first content token.
-    pub fn glimmer_text(&self, messages: &Json, bos: &str) -> Result<String, String> {
+    pub fn glimmer_text(&self, messages: &Json, bos: &str, tools: &Json) -> Result<String, String> {
         let chat = self.env.get_template("chat").map_err(|e| e.to_string())?;
         let mut prompt = chat
             .render(minijinja::context! {
-                messages => messages, bos_token => bos,
+                messages => messages, bos_token => bos, tools => tools,
                 add_generation_prompt => true, reasoning_effort => "low"
             })
             .map_err(|e| e.to_string())?;
         if !prompt.ends_with("<|start|>assistant") {
             return Err("incompatible Glimmer chat template".into());
         }
-        prompt.push_str(" to=user<|message|>");
+        if tools.is_null() {
+            prompt.push_str(" to=user<|message|>");
+        }
         Ok(prompt)
     }
 }

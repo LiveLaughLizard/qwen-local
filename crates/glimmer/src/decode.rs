@@ -14,16 +14,20 @@ fn local(i: usize) -> bool {
 }
 pub const MAX_CTX: u32 = 524288;
 pub const BATCH: usize = 4;
+// Mage replays the last assistant message without private reasoning. Retain
+// enough old keys to rewind that suffix without reprocessing its system prompt.
+pub const REWIND: usize = 512;
+const _: () = assert!(REWIND >= BATCH);
 const SCRATCH: u64 = 12 << 20;
 pub fn q8(ctx: u32) -> bool {
     ctx > 131072
 }
 
-// Three spare ring positions protect the oldest visible keys of the
-// first query when four new K/V pairs are written before attention.
+// The next query needs WINDOW-1 earlier tokens. Keep REWIND more
+// positions for history edits (also covers batched writes).
 fn capacity(i: usize, ctx: u32) -> u32 {
     if local(i) {
-        ctx.min(WINDOW + BATCH as u32 - 1)
+        ctx.min(WINDOW + REWIND as u32 - 1)
     } else {
         ctx
     }

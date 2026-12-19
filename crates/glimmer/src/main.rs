@@ -1,4 +1,5 @@
 mod decode;
+mod tools;
 use gguf::Model;
 use gpu::Gpu;
 use serde_json::{Value, json};
@@ -31,21 +32,24 @@ impl Chat {
         })
     }
     fn prompt(&self, messages: &Value) -> Result<Vec<u32>> {
+        self.prompt_with_tools(messages, &Value::Null)
+    }
+    fn prompt_with_tools(&self, messages: &Value, defs: &Value) -> Result<Vec<u32>> {
+        let messages = template::normalize_messages(messages);
         let msgs = messages.as_array().ok_or("messages must be an array")?;
         if msgs.is_empty()
             || msgs.iter().any(|m| {
                 !matches!(
                     m["role"].as_str(),
-                    Some("system" | "developer" | "assistant" | "user")
+                    Some("system" | "developer" | "assistant" | "user" | "tool")
                 ) || !m["content"].is_string()
-                    || !m["tool_calls"].is_null()
             })
         {
             return Err("expected text chat messages".into());
         }
-        let text = self
-            .template
-            .glimmer_text(messages, &self.tok.tokens[self.bos as usize])?;
+        let text =
+            self.template
+                .glimmer_text(&messages, &self.tok.tokens[self.bos as usize], defs)?;
         let ids = self.tok.encode(&text, true);
         if ids.first() != Some(&self.bos) || self.tok.decode(&ids) != text.as_bytes() {
             return Err("tokenizer round trip failed".into());
@@ -96,7 +100,7 @@ fn main() -> Result<()> {
     let gpu = Gpu::new()?;
     let mut d = decode::Decoder::new(&gpu, &m, ctx)?;
     let start = std::time::Instant::now();
-    let (count, _) = generate(
+    let (count, _, _) = generate(
         &mut d,
         &chat,
         &mut Vec::new(),
@@ -124,6 +128,8 @@ struct Request {
     max: usize,
     params: SampleParams,
     seed: u32,
+    tools: Value,
+    include_usage: bool,
 }
 impl Request {
     fn new(ids: Vec<u32>, max: usize, ctx: u32) -> Result<Self> {
@@ -135,6 +141,8 @@ impl Request {
             ids,
             params: SampleParams::greedy(),
             seed: 0,
+            tools: Value::Null,
+            include_usage: false,
         })
     }
 }
@@ -148,7 +156,7 @@ fn reusable(old: &[u32], new: &[u32]) -> usize {
         .take_while(|(a, b)| a == b)
         .count()
         .min(new.len().saturating_sub(1));
-    if old.len() < 2048 + decode::BATCH || old.len() - common <= decode::BATCH {
+    if old.len() < 2048 + decode::REWIND || old.len() - common <= decode::REWIND {
         common
     } else {
         0
@@ -162,7 +170,7 @@ fn generate(
     mut req: Request,
     cancelled: impl Fn() -> bool,
     mut emit: impl FnMut(&str) -> Result<()>,
-) -> Result<(usize, &'static str)> {
+) -> Result<(usize, &'static str, Option<Value>)> {
     let mut rng = Mt19937::new(req.seed);
     let mut logits = Vec::new();
     history.truncate(reusable(history, &req.ids));
@@ -180,6 +188,9 @@ fn generate(
             history.push(rest[0]);
         }
     }
+    let message = chat.tok.token_id("<|message|>");
+    let mut reply = tools::Reply::new(req.tools);
+    let mut forced = std::collections::VecDeque::new();
     let mut pending = Vec::new();
     let mut reason = "length";
     let mut count = 0;
@@ -187,25 +198,42 @@ fn generate(
         if cancelled() {
             return Err("cancelled".into());
         }
-        req.params.rnd = rng.uniform();
-        let id = sample::reference(&logits, &req.params).token;
+        let id = forced.pop_front().unwrap_or_else(|| {
+            req.params.rnd = rng.uniform();
+            sample::reference(&logits, &req.params).token
+        });
         count += 1;
-        if chat.stop.contains(&id) {
-            reason = "stop";
-            break;
-        }
-        pending.extend(chat.tok.token_bytes(id));
-        // A UTF-8 codepoint can span multiple BPE tokens.
-        match std::str::from_utf8(&pending) {
-            Ok(s) => {
-                emit(s)?;
+        if chat.stop.contains(&id) || Some(id) == message {
+            if !pending.is_empty() {
+                reply.text(&String::from_utf8_lossy(&pending), &mut emit)?;
                 pending.clear();
             }
-            Err(e) if e.error_len().is_some() => {
-                emit(&String::from_utf8_lossy(&pending))?;
-                pending.clear();
+            if reply.control(&chat.tok.tokens[id as usize])? {
+                reason = if reply.call.is_some() {
+                    "tool_calls"
+                } else {
+                    "stop"
+                };
+                break;
             }
-            _ => {}
+            if Some(id) == message
+                && let Some(prefix) = reply.invocation_prefix()
+            {
+                forced.extend(chat.tok.encode(&prefix, true));
+            }
+        } else {
+            pending.extend(chat.tok.token_bytes(id));
+            match std::str::from_utf8(&pending) {
+                Ok(s) => {
+                    reply.text(s, &mut emit)?;
+                    pending.clear();
+                }
+                Err(e) if e.error_len().is_some() => {
+                    reply.text(&String::from_utf8_lossy(&pending), &mut emit)?;
+                    pending.clear();
+                }
+                _ => {}
+            }
         }
         if i + 1 < req.max {
             logits = d.step(id, history.len() as u32, true)?;
@@ -215,7 +243,7 @@ fn generate(
     if !pending.is_empty() {
         emit(&String::from_utf8_lossy(&pending))?
     }
-    Ok((count, reason))
+    Ok((count, reason, reply.call))
 }
 
 #[cfg(test)]
@@ -223,13 +251,14 @@ mod tests {
     use super::*;
     #[test]
     fn cache_boundaries() {
-        assert_eq!(decode::cache_bytes(32768), (494 << 20) + 39 * 3 * 1024);
+        assert_eq!(decode::cache_bytes(32768), (494 << 20) + 39 * 511 * 1024);
         assert_eq!(decode::cache_bytes(1024), 52 << 20);
         assert_eq!(reusable(&[1, 2, 3], &[1, 2, 4]), 2);
         assert_eq!(reusable(&[1, 2, 3], &[1, 2]), 1);
         assert_eq!(reusable(&[1; 4096], &[1; 4096]), 4095);
-        assert_eq!(reusable(&[1; 4096], &[1; 4000]), 0);
-        assert_eq!(decode::cache_bytes(524288), (3614 << 20) + 39 * 3 * 1024);
+        assert_eq!(reusable(&[1; 4096], &[1; 4000]), 3999);
+        assert_eq!(reusable(&[1; 4096], &[1; 3584]), 0);
+        assert_eq!(decode::cache_bytes(524288), (3614 << 20) + 39 * 511 * 1024);
         assert!(!decode::q8(131072));
         assert!(decode::q8(131073));
     }

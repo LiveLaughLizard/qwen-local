@@ -23,10 +23,14 @@ struct App {
 }
 
 fn parse(app: &App, v: &Value) -> Result<Request> {
-    if !v["tools"].is_null() || !v["response_format"].is_null() || !v["stop"].is_null() {
-        return Err("only direct text responses with model stop tokens are supported".into());
+    if !v["response_format"].is_null() && v["response_format"]["type"] != "text" {
+        return Err("only text response_format is supported".into());
     }
-    let ids = app.chat.prompt(&v["messages"])?;
+    if !v["stop"].is_null() && v["stop"] != json!([]) {
+        return Err("custom stop sequences are unsupported".into());
+    }
+    let defs = tools::definitions(v)?;
+    let ids = app.chat.prompt_with_tools(&v["messages"], &defs)?;
     let max = v
         .get("max_completion_tokens")
         .or_else(|| v.get("max_tokens"))
@@ -34,6 +38,8 @@ fn parse(app: &App, v: &Value) -> Result<Request> {
         .as_u64()
         .ok_or("invalid max_tokens")?;
     let mut req = Request::new(ids, max as usize, app.ctx)?;
+    req.tools = defs;
+    req.include_usage = v["stream_options"]["include_usage"] == true;
     let temp = v["temperature"].as_f64().unwrap_or(0.);
     let p = v["top_p"].as_f64().unwrap_or(0.95);
     let k = v["top_k"].as_i64().unwrap_or(64);
@@ -106,7 +112,9 @@ fn respond(
     if stream {
         tx.blocking_send(chunk(json!({"role":"assistant"}), Value::Null))?
     }
-    let (count, reason) = generate(
+    let include_usage = req.include_usage;
+    let cached = reusable(history, &req.ids);
+    let (count, reason, mut call) = generate(
         d,
         c,
         history,
@@ -121,14 +129,31 @@ fn respond(
             Ok(())
         },
     )?;
-    let last = if stream {
-        chunk(json!({}), json!(reason))
+    let usage = json!({"prompt_tokens":n,"completion_tokens":count,"total_tokens":n+count,"prompt_tokens_details":{"cached_tokens":cached}});
+    let mut message = json!({"role":"assistant","content":text});
+    if let Some(ref mut call) = call {
+        call["id"] = json!(format!("call_{}", time.as_nanos()));
+        if stream {
+            call["index"] = json!(0);
+            tx.blocking_send(chunk(json!({"tool_calls":[call]}), Value::Null))?;
+        } else {
+            if text.is_empty() {
+                message["content"] = Value::Null;
+            }
+            message["tool_calls"] = json!([call]);
+        }
+    }
+    if stream {
+        tx.blocking_send(chunk(json!({}), json!(reason)))?;
+        if include_usage {
+            tx.blocking_send(json!({"id":id,"created":created,"model":NAME,"object":"chat.completion.chunk","choices":[],"usage":usage}))?;
+        }
     } else {
-        json!({"id":id,"created":created,"model":NAME,"object":"chat.completion",
-            "choices":[{"index":0,"message":{"role":"assistant","content":text},"finish_reason":reason}],
-            "usage":{"prompt_tokens":n,"completion_tokens":count,"total_tokens":n+count}})
-    };
-    tx.blocking_send(last)?;
+        tx.blocking_send(
+            json!({"id":id,"created":created,"model":NAME,"object":"chat.completion",
+            "choices":[{"index":0,"message":message,"finish_reason":reason}],"usage":usage}),
+        )?;
+    }
     Ok(())
 }
 
@@ -178,4 +203,42 @@ pub fn serve(c: Chat, m: &Model, ctx: u32) -> Result<()> {
     }
     http.join().map_err(|_| "HTTP thread panicked")??;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires AMD_ENGINE_MODEL, CPU only"]
+    fn mage_request_and_history() -> Result<()> {
+        let m = Model::open(std::env::var("AMD_ENGINE_MODEL")?)?;
+        let (tx, _) = mpsc::channel(1);
+        let app = App {
+            chat: Arc::new(Chat::new(&m)?),
+            ctx: 524288,
+            tx,
+        };
+        let mut v = json!({
+            "messages":[{"role":"system","content":"You are Mage."},{"role":"user","content":"tell me what's good"}],
+            "stream":true,"stream_options":{"include_usage":true},
+            "tools":[{"type":"function","function":{"name":"read","description":"Read a file","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}}]
+        });
+        let req = parse(&app, &v)?;
+        let decode = |req: &Request| String::from_utf8(app.chat.tok.decode(&req.ids)).unwrap();
+        assert!(req.include_usage);
+        let text = decode(&req);
+        assert!(text.contains("Read a file"));
+        assert!(text.ends_with("<|start|>assistant"));
+        v["messages"].as_array_mut().unwrap().extend([
+            json!({"role":"assistant","content":null,"tool_calls":[{"id":"call_123","type":"function","function":{"name":"read","arguments":r#"{"path":"note.txt"}"#}}]}),
+            json!({"role":"tool","tool_call_id":"call_123","content":"sample result"})
+        ]);
+        let text = decode(&parse(&app, &v)?);
+        assert!(text.contains(r#"<atem:parameter name="path">note.txt</atem:parameter>"#));
+        assert!(text.contains("<|start|>tool read<|message|>"));
+        assert!(text.contains("sample result"));
+        v["tools"] = json!([]);
+        assert!(decode(&parse(&app, &v)?).ends_with(" to=user<|message|>"));
+        Ok(())
+    }
 }

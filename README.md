@@ -20,14 +20,14 @@ The limit includes the rendered template, conversation and generated tokens. The
 
 | Configured context | Global cache | Total KV memory |
 |---|---|---:|
-| 32,768 (default) | FP16 | 494 MiB |
-| 131,072 | FP16 | 1,742 MiB |
-| 262,144 | Q8_0 | 1,846 MiB |
-| 524,288 | Q8_0 | 3,614 MiB |
+| 32,768 (default) | FP16 | 513 MiB |
+| 131,072 | FP16 | 1,761 MiB |
+| 262,144 | Q8_0 | 1,865 MiB |
+| 524,288 | Q8_0 | 3,633 MiB |
 
-On the RX 7900 XT, the 524,288-token configuration allocated 17.433 GiB of device buffers including 13.89 GiB of weights and 12 MiB of scratch space. Vulkan reported 1.419 GiB of remaining budget during this run. Available memory varies with desktop use.
+On the RX 7900 XT, the 524,288-token configuration requires about 17.45 GiB of device buffers including 13.89 GiB of weights and 12 MiB of scratch space. Available memory varies with desktop use.
 
-Above 131,072 tokens the 13 global layers store signed 8-bit keys and values with a half-precision scale per 32 elements. The scales are grouped at the start of each 544-byte token record. Attention splits the history into 4,096-token tiles and combines the partial softmax results in FP32. The 39 local layers keep FP16 rings with three extra slots so a four-token batch can write its keys and values before the first query reads its window.
+Above 131,072 tokens the 13 global layers store signed 8-bit keys and values with a half-precision scale per 32 elements. The scales are grouped at the start of each 544-byte token record. Attention splits the history into 4,096-token tiles and combines the partial softmax results in FP32. The 39 local layers keep FP16 rings with 511 extra slots to support batched writes and reuse shared prefixes when a client rewrites up to 512 trailing tokens.
 
 Prompt processing uses batches of four and skips the vocabulary projection on full batches. The server can reuse the prior request's in-memory prefix when the local rings still contain the required keys. Restarting the process discards the cache. A fresh 512K prompt can take hours to ingest. The context setting allocates capacity immediately.
 
@@ -41,7 +41,7 @@ curl -N http://127.0.0.1:8090/v1/chat/completions \
   -d '{"model":"Muse-Glimmer-1.5-30B","messages":[{"role":"user","content":"Write a haiku about rain."}],"stream":true,"max_tokens":80}'
 ```
 
-`GET /v1/models` lists the model. Chat accepts string content and supports streaming, temperature, top_k (1–64), top_p, seed and max_tokens. Generation is greedy by default. The embedded template uses low reasoning effort and the engine selects the direct user response channel. Tool calls, separate reasoning channels, images and video are unsupported.
+`GET /v1/models` lists the model. Chat accepts string content and supports streaming, temperature, top_k (1–64), top_p, seed and max_tokens. Generation is greedy by default. The embedded template uses low reasoning effort. With OpenAI function tools, Glimmer can answer directly or return one function call per completion. The client executes the tool and sends its result back with the matching `tool_call_id`. Streaming supports `stream_options.include_usage`. The server accepts `tool_choice` values `auto` and `none`. Forced tools, custom stop sequences, structured output, images and video are unsupported.
 
 ## Implementation and verification
 
@@ -50,3 +50,9 @@ curl -N http://127.0.0.1:8090/v1/chat/completions \
 - The engine places each layer's KV in a separate allocation of at most 272 MiB. Run `make info CTX=524288` to inspect the plan without allocating VRAM.
 - With a local GGUF and an idle card, `make test-512k` checks tokenization, the Q8_0 writer and split attention against a calculated result, compares batched and scalar logits through the final position using zero-filled prior history, and runs a short real chat. This checks addressing and capacity. Full-length natural-text retrieval and accuracy relative to FP16 remain unmeasured.
 - Run `make test` for CPU tests and `make info` for a CPU-only model check. With a local model and an idle GPU, `make smoke` checks model listing, ordinary chat and streaming chat. Save open work before testing experimental GPU kernels. A driver reset can close desktop applications.
+
+### Mage
+
+Use the OpenAI-compatible provider with base URL `http://127.0.0.1:8090/v1` and model ID `Muse-Glimmer-1.5-30B`. Mage includes tool descriptions on ordinary chat requests. Loading its system prompt and tools can take several minutes on the first request. Glimmer uses the GGUF template for tool schemas, assistant calls and tool results, and streams the function name and JSON arguments after the call is complete. Tool permissions and execution remain with Mage.
+
+For an offline check of Mage request rendering and tool-result replay, set `AMD_ENGINE_MODEL` to the local GGUF and run `cargo test --release -p glimmer mage_request_and_history -- --ignored`.
