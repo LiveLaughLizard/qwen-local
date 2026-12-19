@@ -340,3 +340,28 @@ Each variant ran once and all 16 edited files passed. The four-task rate
 was essentially unchanged at 115.4 and 116.0 tok/s. The three repository edits
 have different lengths and spacing between changes than the synthetic
 examples. All decode rates exclude prompt processing and include reasoning.
+
+## ROCm comparison on the 7900 XT
+
+An isolated build used NixOS ROCm 7.2.3, `GGML_HIP=ON` and
+`CMAKE_HIP_ARCHITECTURES=gfx1100`. It passed the same 24 Q4_K matrix
+comparisons against the CPU as the Vulkan build. Both used 131,072 context,
+the installed model pair, seven DFlash2 proposals and minimal effort.
+Each result combines two four-task runs and excludes padding and checks.
+
+| Backend | Prompt batch | Sampler chain at temperature zero | Tokens per round | ms per round | Decode tok/s |
+|---|---:|---|---:|---:|---:|
+| Vulkan | 1,024 | Default | 4.81 | 41.39 | 116.3 |
+| ROCm | 512 | Default | 4.56 | 46.13 | 98.9 |
+| Vulkan | 1,024 | Temperature only | 4.63 | 43.12 | 107.3 |
+| ROCm | 512 | Temperature only | 4.55 | 45.16 | 100.7 |
+
+ROCm reported that the top-p sampler needed an unsupported GPU ARGSORT
+operation. Restricting sampling to temperature removed the warning. Each
+run also passed the six short checks. The 4,267-token prompt took 5.43 s
+twice on Vulkan and 5.62 and 4.91 s on ROCm with the default sampler chain.
+
+These are comparisons of working configurations. ROCm used a smaller
+prompt batch to fit VRAM and was built before the isolated-edit fallback.
+The mixed prompts can yield different continuations. The measured rates
+favor keeping Vulkan for this workload.
