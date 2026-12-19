@@ -8,7 +8,9 @@ if [[ -n ${LLAMA_SERVER:-} ]]; then
 elif [[ -x target/glimmer-fast/bin/llama-server ]]; then
     server=target/glimmer-fast/bin/llama-server
     # llama.cpp requires distance > min-step. Space full batches by 2,048 tokens.
-    options=(--checkpoint-min-step 2047)
+    # With one slot, consider the RAM cache when switching between Mage
+    # conversations that share most of their instructions and tool schemas.
+    options=(--checkpoint-min-step 2047 --slot-prompt-similarity 0.90)
     # On long matches, let the target verify a copied span in one batch.
     # Fall back to seven DFlash2 proposals for new text.
     spec=ngram-simple,draft-dflash2

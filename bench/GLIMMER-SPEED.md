@@ -444,3 +444,49 @@ The earlier build was serving while the next one compiled. These are short
 samples with different system load. Prompt processing alone took 5.78 and
 5.81 seconds for the writes and 4.08 and 3.99 for the edits, respectively.
 The packaged build also passed all three unnumbered controls.
+
+## Verifying a full Q8_1 activation block per lane
+
+A separate Vulkan build assigned 32 weights to each lane in the Q4_K
+matrix-vector product. Each lane computed all eight packed integer dot
+products for one Q8_1 block and subtracted the full block offset once.
+The default path splits that work between two lanes. Both kernels passed
+the 24 CPU comparisons.
+
+| Kernel | 19,968 × 6,656 | 6,656 × 19,968 | Mixed tok/s | ms per round |
+|---|---:|---:|---:|---:|
+| 16 weights per lane | 120.25 µs | 115.33 µs | 117.9 | 40.85 |
+| 32 weights per lane | 103.14 µs | 92.36 µs | 120.0 | 40.50 |
+
+The isolated measurements repeatedly multiply one matrix by eight
+activation columns. Full generation traverses the entire model. Over
+three mixed runs per build at minimal effort, the change in round time
+was under 1%. Both builds passed the 18 short checks. The service keeps
+the existing 16-weight calculation and reduction order.
+
+## Switching between Mage conversations
+
+With one slot, llama.cpp can reuse the active conversation or keep an
+outgoing state in its existing host RAM cache. The upstream similarity
+threshold of 0.10 often displaced a conversation without saving it when
+two prompts shared most of their text. The fast launcher sets
+`--slot-prompt-similarity 0.90` so that a larger change triggers the cache
+path sooner. The cache limit stays unchanged. Cache entries can be evicted
+and a server restart discards them.
+
+Run `python3 tools/glimmer/test-switch.py` after a restart. It alternates
+two 9,777-token synthetic conversations that share a long prefix and
+checks the requested city each time. Times are end to end in seconds.
+
+| Threshold | Initial | Alternate | Back | Again | Extend | Second return | Total |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 0.10 | 12.56 | 5.10 | 5.05 | 5.05 | 1.06 | 5.16 | 33.97 |
+| 0.90 | 12.57 | 5.16 | 0.61 | 0.57 | 2.20 | 0.69 | 21.80 |
+| 0.90 live repeat | 12.52 | 5.14 | 0.61 | 0.58 | 2.19 | 0.68 | 21.73 |
+
+All 18 city checks passed. Each return reused 9,772 tokens instead of
+6,143. The extension after a restore reused 8,752 instead of 9,657, so
+that individual request took longer. The independent single-conversation
+test retained the same edit, replay and extension prefix lengths as before.
+This change can use more system RAM for cached conversations and does
+not improve cold prompt ingestion or decoding.
