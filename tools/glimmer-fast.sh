@@ -21,8 +21,10 @@ if [[ ! -f $draft ]]; then
     echo "$sha  $tmp" | sha256sum --check -
     mv "$tmp" "$draft"
 fi
+# Keep draft workspace small while the target ingests large Mage prompts.
 exec "$server" -m "$AMD_ENGINE_MODEL" -md "$draft" --alias Muse-Glimmer-1.5-30B \
     --host "$HOST" --port "$PORT" --no-webui --no-warmup \
-    -c 131072 -np 1 -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -b 128 -ub 128 \
+    -c 131072 -np 1 -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -b 1024 -ub 1024 \
+    --spec-draft-n-ubatch 128 \
     --spec-type draft-dflash2 --spec-draft-n-max 7 --spec-draft-p-min 0 \
-    --spec-draft-ngl 99 -ctkd q8_0 -ctvd q8_0 --reasoning-effort low --temp 0
+    --spec-draft-ngl 99 -ctkd q8_0 -ctvd q8_0 --reasoning-effort low --temp 0 --backend-sampling

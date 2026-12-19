@@ -40,7 +40,7 @@ CHECKS = [
 ]
 
 
-def query(port, msg, limit):
+def query(port, msg, limit, timeout=180):
     body = dict(
         model="Muse-Glimmer-1.5-30B",
         messages=[dict(role="user", content=msg)],
@@ -55,7 +55,7 @@ def query(port, msg, limit):
         headers={"Content-Type": "application/json"},
     )
     start = time.monotonic()
-    with urllib.request.urlopen(request, timeout=180) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         result = json.load(response)
     elapsed = time.monotonic() - start
     choice = result["choices"][0]
@@ -74,21 +74,39 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8090)
     parser.add_argument("--long", action="store_true", help="include a 15K padded prompt")
+    parser.add_argument(
+        "--padding",
+        type=int,
+        action="append",
+        default=[],
+        metavar="N",
+        help="append a cold Python prompt with N filler tokens (repeatable)",
+    )
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--checks", action="store_true", help="run six exact-answer checks")
     args = parser.parse_args()
     if args.repeat < 1:
         parser.error("--repeat must be positive")
+    if any(n < 1 or n > 130000 for n in args.padding):
+        parser.error("--padding must be between 1 and 130000 for the 128K server")
     cases = CASES.copy()
-    if args.long:
-        cases.append(("padded", "Ignore this padding." + " hello" * 15360 + "\n" + PYTHON, 192))
+    for size in args.padding + ([15360] if args.long else []):
+        label = "padded" if size == 15360 else f"padded-{size}"
+        cases.append((label, "Ignore this padding." + " hello" * size + "\n" + PYTHON, 192))
 
     steps = 0
     decode_ms = 0.0
     for run in range(args.repeat):
         for name, msg, limit in cases:
-            _, stats = query(args.port, msg, limit)
+            _, stats = query(args.port, msg, limit, timeout=1200 if name.startswith("padded") else 180)
             print(json.dumps(dict(case=name, run=run, **stats)), flush=True)
+            if name.startswith("padded"):
+                print(
+                    f"{stats['prompt_n']} prompt tokens in {stats['prompt_ms'] / 1000:.2f}s "
+                    f"({stats['prompt_per_second']:.1f} tok/s), "
+                    f"decode {stats['predicted_per_second']:.1f} tok/s",
+                    file=sys.stderr,
+                )
             if name in ("python", "prose", "rust", "edit"):
                 steps += stats["predicted_n"] - 1
                 decode_ms += stats["predicted_ms"]

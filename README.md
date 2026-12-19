@@ -21,6 +21,8 @@ Run `make serve-fast` for a separate Vulkan llama.cpp server with a 131,072-toke
 
 The fast target uses the same main GGUF, adds the [Glimmer 1.5 Q4_K_M assistant](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/blob/main/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf) (1.75 GiB, downloaded and checked on first use), and verifies up to seven proposals per round. It sets greedy sampling and low reasoning effort by default. Speed depends on how many proposals the main model accepts. Reasoning tokens count toward the generation rate and output limit.
 
+The fast server processes prompts in batches of up to 1,024 tokens, keeps the draft microbatch at 128 and enables GPU sampling. This uses more VRAM than the original 128-token prompt batch. The 131,072-token context and seven-proposal limit are unchanged.
+
 Set `LLAMA_SERVER` to a Vulkan llama-server with Glimmer and draft-dflash2 support. The launcher looks in `~/workspace/glimmer-bench/build/bin` and then on PATH. To reproduce the tested build with a local llama.cpp checkout at revision `b344b48b1fd6c54eaaf976d1743f7f0459e5d196` on NixOS, run
 
 ```sh

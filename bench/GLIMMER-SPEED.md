@@ -1,9 +1,9 @@
 # Glimmer 1.5 generation on the RX 7900 XT
 
-The production configuration uses llama.cpp Vulkan at b344b48, 131,072 context slots,
+The initial comparison used llama.cpp Vulkan at b344b48, 131,072 context slots,
 Q8_0 key and value caches, one request at a time, greedy sampling and low reasoning
 effort. The main model is Unsloth UD-Q4_K_XL and the draft is DFlash2 Q4_K_M.
-The comparison uses the same card, template and prompt set throughout.
+The comparison used the same card, template and prompt set throughout.
 
 With an idle `make serve-fast` server and Python 3 (available via `nix-shell -p python3`), run
 
@@ -76,3 +76,46 @@ but was slower on all four tasks, so the service keeps Q4.
 After restoring the service, an independent run on port 8090 measured 86.2 tok/s
 combined. The 15,531-token padded prompt took 22.93 seconds to ingest from cold
 and generated 192 tokens at 98.2 tok/s.
+
+## Prompt batches and verification cost
+
+To compare cold prompts on a running fast server, use
+
+```sh
+python3 tools/glimmer-speed.py --padding 4096 --padding 8192 --checks
+```
+
+The filler counts exclude the question and chat template. Check that the server
+reports zero cached tokens. The four-task combined decode score excludes both
+padded prompts. Generation after the same question can vary slightly with batch
+size and floating-point reduction order.
+
+These measurements use the stock seven-proposal verifier. The main batch sets
+both `-b` and `-ub`. The draft microbatch sets `--spec-draft-n-ubatch`.
+Prompt times cover the server's prompt evaluation only.
+
+| Main batch | Draft microbatch | 4,267 tokens | 8,363 tokens | Four-task decode tok/s |
+|---:|---:|---:|---:|---:|
+| 128 | 128 | 6.20 s | 12.06 s | 86.1 |
+| 512 | 128 | 5.50 s | 10.67 s | 89.9 |
+| 512 | 512 | untested | 10.63 s | 89.2 |
+| 1,024 | 128 | untested | 10.23 s | 90.0 |
+
+For the 128-token batch, a separate Vulkan build tested two rows per workgroup
+instead of four for eight-column Q4_K × Q8_1 verification. That measured
+87.1 tok/s combined. Increasing the workgroup from 32 to 128 threads gave
+55.3 tok/s with four rows and 66.3 with two. These runs do not justify a custom
+Vulkan library. The stock library remains installed.
+
+With the 512/128 configuration, enabling `--backend-sampling` gave 92.2 tok/s
+combined. These are individual runs, and the gain over 89.9 tok/s is small.
+The larger prompt batch is the more consistent win. The 1,024/128 run used
+about 0.6 GiB more total card memory than 128/128, including other applications
+at the time of sampling. Keep enough headroom for the desktop.
+
+The deployed 1,024/128 configuration with GPU sampling measured 91.8 tok/s
+combined (150.0 Python, 71.0 prose, 63.2 Rust and 186.7 repetitive edit).
+The cold 8,363-token prompt took 10.24 s and the cold 15,531-token prompt
+took 19.10 s. They decoded at 100.9 and 99.8 tok/s respectively. All six
+short checks passed. Streamed tool requests at temperatures 0 and 0.7 returned
+the expected read call and JSON arguments. The second reused 659 of 664 tokens.
