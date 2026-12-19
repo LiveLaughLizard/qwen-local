@@ -4,36 +4,19 @@ This branch runs **Muse Glimmer 1.5 30B** on the **20 GiB Radeon RX 7900 XT** wi
 
 ## Run on NixOS
 
-With an idle GPU, start a local server using temporary storage:
-
-```sh
-nix-shell --run 'make serve-temp'
-```
-
-This downloads the [Unsloth UD-Q4_K_XL GGUF](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/blob/main/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf) into `/dev/shm`, verifies SHA-256 and serves until Ctrl+C. It requires at least 15.11 GiB free in shared memory. The 14.61 GiB file competes with applications for RAM and may cause swapping. Normal shutdown removes it. Every temporary launch downloads it again.
-
-For a persistent installation, use a filesystem with at least 16 GiB free after building:
-
 ```sh
 nix-shell
-make build
-make fetch
-make info
-make chat PROMPT="What is the capital of France?"
-make serve
+make serve-500k
 ```
 
-The default path is `~/models/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf`. Set `AMD_ENGINE_MODEL` to a full file path to use a different location. The engine checks the architecture, dimensions, attention pattern, all 731 tensor layouts and the tokenizer. Other quantizations and multimodal projectors are unsupported.
+This builds Glimmer and starts the API on `127.0.0.1:8090` with 524,288 tokens of context. Stop it with Ctrl+C.
 
-## 512K context
+The server reuses `~/models/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf`. If missing, it downloads the [Unsloth GGUF](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/blob/main/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf) and verifies SHA-256. With less than 15.11 GiB of disk space available, it uses `/dev/shm` for that session. This consumes 14.61 GiB of shared memory and requires a fresh download on the next launch. To reuse an existing file elsewhere, run `make serve-500k MODEL=/path/to/model.gguf`.
 
-For a temporary model on this machine, run:
+## Context
 
-```sh
-nix-shell --run 'make serve-temp CTX=524288'
-```
+The limit includes the rendered template, conversation and generated tokens. The API reports the active limit in `GET /v1/models`, accepts JSON bodies up to 16 MiB and clamps generation to the remaining tokens.
 
-With a verified model already on disk, use `make serve-512k` inside the Nix shell. For a single prompt use `make chat CTX=524288 PROMPT="..."`. The limit includes the rendered template, conversation and generated tokens. The API reports the active limit in `GET /v1/models`, accepts JSON bodies up to 16 MiB and clamps generation to the remaining tokens.
 
 | Configured context | Global cache | Total KV memory |
 |---|---|---:|

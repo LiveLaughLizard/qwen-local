@@ -10,6 +10,23 @@ verify() {
     [[ ${sum%% *} == "$sha" ]] || { echo "Glimmer SHA-256 mismatch" >&2; exit 1; }
 }
 case "${1:-}" in
+    serve)
+        dest=${AMD_ENGINE_MODEL:?Missing model path}
+        if [[ ! -f $dest ]]; then
+            if [[ $dest != "$HOME/models/$file" ]]; then
+                echo "Model not found: $dest" >&2
+                exit 1
+            fi
+            mkdir -p -- "$HOME/models"
+            free=$(df -B1 --output=avail -- "$HOME/models" | tail -1)
+            if (( free < size + 536870912 )); then
+                echo "Insufficient disk space. Downloading Glimmer to /dev/shm for this session." >&2
+                exec bash "$0" serve-temp
+            fi
+            bash "$0" fetch
+        fi
+        exec target/release/glimmer serve
+        ;;
     fetch)
         dest=${AMD_ENGINE_MODEL:?Set AMD_ENGINE_MODEL or run make fetch}
         if [[ -f $dest ]]; then verify "$dest"; exit 0; fi
@@ -17,7 +34,7 @@ case "${1:-}" in
         mkdir -p -- "$dir"
         ;;
     serve-temp) dir=/dev/shm ;;
-    *) echo 'Expected fetch or serve-temp' >&2; exit 2 ;;
+    *) echo 'Expected fetch, serve or serve-temp' >&2; exit 2 ;;
 esac
 free=$(df -B1 --output=avail -- "$dir" | tail -1)
 if (( free < size + 536870912 )); then

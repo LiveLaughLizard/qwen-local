@@ -4,8 +4,7 @@
 #   make info             Check the model and chat template without using the GPU
 #   make chat PROMPT=...  Generate one answer
 #   make serve            Start the chat API on 127.0.0.1:8090
-#   make serve-512k       Serve a local GGUF with 524288 tokens of context
-#   make serve-temp       Download into /dev/shm for this session only
+#   make serve-500k       Start with 524288 tokens, downloading the GGUF if needed
 #   make test             Run CPU tests
 #   make smoke            Run GPU chat and streaming tests on an idle card
 #   make test-512k        Compare 512K GPU attention and batched decoding with references
@@ -19,9 +18,9 @@ export PROMPT ?= What is 2 + 2?
 export MAX_TOKENS ?= 128
 BIN := target/release/glimmer
 
-.PHONY: help build fetch info chat serve serve-temp smoke test test-512k serve-512k
+.PHONY: help build fetch info chat serve serve-temp smoke test test-512k serve-500k serve-512k
 help:
-	@sed -n '1,11s/^# //p' Makefile
+	@sed -n '1,10s/^# //p' Makefile
 
 build:
 	cargo build --locked --release -p glimmer
@@ -35,8 +34,10 @@ info: build
 chat: build
 	$(BIN) chat "$$PROMPT" "$$MAX_TOKENS"
 
-serve-512k: export CTX = 524288
-serve-512k: serve
+serve-512k: serve-500k
+
+serve-500k: build
+	@exec env CTX=524288 bash tools/glimmer-model.sh serve
 
 serve: build
 	exec $(BIN) serve
