@@ -23,15 +23,15 @@ The fast target uses the same main GGUF, adds the [Glimmer 1.5 Q4_K_M assistant]
 
 The fast server processes prompts in batches of up to 1,024 tokens, keeps the draft microbatch at 128 and enables GPU sampling. This uses more VRAM than the original 128-token prompt batch. The 131,072-token context and seven-proposal limit are unchanged.
 
-Set `LLAMA_SERVER` to a Vulkan llama-server with Glimmer and draft-dflash2 support. The launcher looks in `~/workspace/glimmer-bench/build/bin` and then on PATH. To reproduce the tested build with a local llama.cpp checkout at revision `b344b48b1fd6c54eaaf976d1743f7f0459e5d196` on NixOS, run
+For faster reuse after edits inside a long system message, build the patched server once. The build reads commit `b344b48b1fd6c54eaaf976d1743f7f0459e5d196` from `~/llama.cpp-qwen4`. Set `LLAMA_SRC` to use another local llama.cpp checkout containing that commit. The build exports a clean copy under `target/glimmer-fast` and leaves your checkout untouched.
 
 ```sh
-nix-shell -p cmake ninja vulkan-loader vulkan-headers shaderc pkg-config python3
-cmake -G Ninja -S ~/llama.cpp-qwen4 -B ~/workspace/glimmer-bench/build \
-    -DGGML_VULKAN=ON -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF \
-    -DLLAMA_BUILD_UI=OFF -DCMAKE_BUILD_TYPE=Release
-cmake --build ~/workspace/glimmer-bench/build --target llama-server -j12
+nix-shell
+make build-fast
+make serve-fast
 ```
+
+Run `make build-fast` again after changing patches. The launcher prefers this build, then `~/workspace/glimmer-bench/build/bin/llama-server`, then `llama-server` on PATH. Set `LLAMA_SERVER` to override the selection. External builds need Vulkan, Glimmer and draft-dflash2 support and use their own checkpoint defaults.
 
 ## Native server context
 

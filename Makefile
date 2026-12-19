@@ -1,5 +1,6 @@
 # Muse Glimmer 1.5 on the Radeon RX 7900 XT
 #   make build            Build the native Vulkan engine
+#   make build-fast       Build the Vulkan DFlash2 server with prompt checkpoints
 #   make fetch            Download and verify the GGUF (14.61 GiB)
 #   make info             Check the model and chat template without using the GPU
 #   make chat PROMPT=...  Generate one answer
@@ -19,9 +20,9 @@ export PROMPT ?= What is 2 + 2?
 export MAX_TOKENS ?= 128
 BIN := target/release/glimmer
 
-.PHONY: serve-fast help build fetch info chat serve serve-temp smoke test test-512k serve-500k serve-512k
+.PHONY: build-fast serve-fast help build fetch info chat serve serve-temp smoke test test-512k serve-500k serve-512k
 help:
-	@sed -n '1,11s/^# //p' Makefile
+	@sed -n '1,12s/^# //p' Makefile
 
 build:
 	cargo build --locked --release -p glimmer
@@ -34,6 +35,9 @@ info: build
 
 chat: build
 	$(BIN) chat "$$PROMPT" "$$MAX_TOKENS"
+
+build-fast:
+	bash tools/glimmer/build.sh
 
 serve-fast:
 	@exec bash tools/glimmer-fast.sh

@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 # Separate llama.cpp backend for Glimmer's DFlash2 assistant.
 set -euo pipefail
-server=${LLAMA_SERVER:-"$HOME/workspace/glimmer-bench/build/bin/llama-server"}
-if [[ ! -x $server ]]; then
-    server=$(command -v llama-server || true)
+options=()
+if [[ -n ${LLAMA_SERVER:-} ]]; then
+    server=$LLAMA_SERVER
+elif [[ -x target/glimmer-fast/bin/llama-server ]]; then
+    server=target/glimmer-fast/bin/llama-server
+    # llama.cpp requires distance > min-step. Space full batches by 2,048 tokens.
+    options=(--checkpoint-min-step 2047)
+elif [[ -x $HOME/workspace/glimmer-bench/build/bin/llama-server ]]; then
+    server="$HOME/workspace/glimmer-bench/build/bin/llama-server"
+else
+    server=llama-server
 fi
-if [[ -z $server ]]; then
-    echo 'Set LLAMA_SERVER to a Vulkan llama-server with Glimmer 1.5 and draft-dflash2 support. See README.md.' >&2
+if ! command -v "$server" >/dev/null; then
+    echo "Cannot find $server. Run make build-fast or set LLAMA_SERVER. See README.md." >&2
     exit 1
 fi
 if [[ ! -f $AMD_ENGINE_MODEL ]]; then bash tools/glimmer-model.sh fetch; fi
@@ -22,7 +30,7 @@ if [[ ! -f $draft ]]; then
     mv "$tmp" "$draft"
 fi
 # Keep draft workspace small while the target ingests large Mage prompts.
-exec "$server" -m "$AMD_ENGINE_MODEL" -md "$draft" --alias Muse-Glimmer-1.5-30B \
+exec "$server" "${options[@]}" -m "$AMD_ENGINE_MODEL" -md "$draft" --alias Muse-Glimmer-1.5-30B \
     --host "$HOST" --port "$PORT" --no-webui --no-warmup \
     -c 131072 -np 1 -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -b 1024 -ub 1024 \
     --spec-draft-n-ubatch 128 \

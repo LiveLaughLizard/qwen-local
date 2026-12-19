@@ -1,0 +1,16 @@
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/mul_mat_vecq.comp
+@@ -125,2 +125,9 @@
+     uint col = tid * K_PER_ITER;
++#if defined(DATA_A_Q4_K) && !defined(MUL_MAT_ID)
++    [[dont_unroll]] while (num_iters > 0) {
++        iter(temp, first_row, num_rows, col, b_qs_idx);
++        col += col_stride;
++        num_iters--;
++    }
++#else
+     while (num_iters >= 4) {
+@@ -148,2 +155,3 @@
+
++#endif
+     reduce_result(temp, d_offset, first_row, num_rows, tid);

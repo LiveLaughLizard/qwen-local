@@ -45,8 +45,8 @@ sequence when confidence drops after draft inference. It still runs the full
 draft block. A proposal block also includes the current token. The stock Vulkan
 backend uses its matrix-vector path for up to eight columns on this card.
 For the experimental rows, a separate build changed only `mul_mat_vec_max_cols`
-from 8 to 16 in `ggml/src/ggml-vulkan/ggml-vulkan-types.h`. The installed
-server retains the stock backend.
+from 8 to 16 in `ggml/src/ggml-vulkan/ggml-vulkan-types.h`. The local
+build retains the eight-column threshold.
 
 ## Interpretation
 
@@ -105,7 +105,7 @@ For the 128-token batch, a separate Vulkan build tested two rows per workgroup
 instead of four for eight-column Q4_K × Q8_1 verification. That measured
 87.1 tok/s combined. Increasing the workgroup from 32 to 128 threads gave
 55.3 tok/s with four rows and 66.3 with two. These runs do not justify a custom
-Vulkan library. The stock library remains installed.
+Vulkan library. Later tests below change loop unrolling.
 
 With the 512/128 configuration, enabling `--backend-sampling` gave 92.2 tok/s
 combined. These are individual runs, and the gain over 89.9 tok/s is small.
@@ -119,3 +119,56 @@ The cold 8,363-token prompt took 10.24 s and the cold 15,531-token prompt
 took 19.10 s. They decoded at 100.9 and 99.8 tok/s respectively. All six
 short checks passed. Streamed tool requests at temperatures 0 and 0.7 returned
 the expected read call and JSON arguments. The second reused 659 of 664 tokens.
+
+## Reusing edited prompts
+
+Run `python3 tools/glimmer-reuse.py` on an idle server after restarting it. The test
+replaces the cached conversation. It changes a city name deep in a synthetic
+system message and checks the returned name at each step. The initial prompt
+has 10,977 tokens. The first edit shortens it to 7,727 tokens and changes text
+outside the original sliding window. Times below cover prompt evaluation.
+
+| Checkpoint policy | Fresh | First edit | Tokens reused on edit | Replay | Extend | Second edit |
+|---|---:|---:|---:|---:|---:|---:|
+| Upstream | 13.31 s | 9.42 s | 0 | 0.08 s | 4.49 s | 1.56 s |
+| Every two full batches | 13.77 s | 2.31 s | 6,143 | 0.08 s | 4.52 s | 1.52 s |
+| Every full batch | 13.97 s | 1.05 s | 7,167 | 0.11 s | 5.30 s | 1.51 s |
+
+The last run overlapped a CPU build. All 15 answers passed. The local build uses
+two batches between periodic checkpoints to limit host RAM and retain more of
+a long conversation. The server keeps at most 32 checkpoints, including ones
+near user messages and the end of the prompt. Older prefixes can still be
+evicted. A new run of the two-batch configuration used about 338 MiB more
+anonymous resident memory after the five requests than at idle after startup.
+This includes other allocations made during inference.
+
+## Q4_K verification on the RX 7900 XT
+
+The local Vulkan patch disables manual loop unrolling in the regular Q4_K
+matrix-vector shader. It keeps the same quantization, iteration order and
+reduction. Three consecutive runs of the four-task benchmark after each
+server launch measured the following combined decode rates.
+
+| Shader | Run 1 | Run 2 | Run 3 |
+|---|---:|---:|---:|
+| Upstream | 91.8 | 87.8 | 88.1 |
+| Single iteration per loop | 97.3 | 92.2 | 92.5 |
+
+The message hashes matched across shaders for each corresponding request,
+including warmups. Responses varied between runs within each configuration.
+The Rust case sometimes spent its entire token budget on reasoning. These
+rates count those tokens too. The repetitive edit reached 196–200 tok/s
+with the local patch.
+
+After `make build-fast`, stop the server and run `bash tools/glimmer/test-q4k.sh`
+on an idle card. This compiles the pinned llama.cpp operator harness and
+compares Vulkan with the CPU reference at one through eight columns.
+All 24 Q4_K cases passed, including both full-size eight-column feed-forward
+products and partial workgroups with 129 rows.
+
+A separate draft experiment used a 16-column verifier and switched from
+seven proposals to 15 after three or six consecutive perfect rounds.
+The combined rates were 92.4 and 89.9 tok/s. Always using 15 scored 63.7
+combined and 234.5 on the edit. Reducing seven to three after two poor
+rounds gave 90.0 combined. Fixed seven measured 94.8 before and after
+this sweep. These are exploratory runs, some overlapping a CPU build.
