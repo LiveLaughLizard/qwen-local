@@ -6,7 +6,7 @@ pkgs.mkShell {
   LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.vulkan-loader ];
   shellHook = ''
     if [ -z "$AMD_ENGINE_QUIET" ]; then
-      echo "glimmer: make serve-500k | make serve | make chat | make help"
+      echo "glimmer: make serve-fast | make serve-500k | make serve | make chat | make help"
     fi
   '';
 }

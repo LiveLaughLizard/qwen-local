@@ -13,7 +13,23 @@ This builds Glimmer and starts the API on `127.0.0.1:8090` with 524,288 tokens o
 
 The server reuses `~/models/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf`. If missing, it downloads the [Unsloth GGUF](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/blob/main/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf) and verifies SHA-256. With less than 15.11 GiB of disk space available, it uses `/dev/shm` for that session. This consumes 14.61 GiB of shared memory and requires a fresh download on the next launch. To reuse an existing file elsewhere, run `make serve-500k MODEL=/path/to/model.gguf`.
 
-## Context
+## Faster generation with DFlash2
+
+Run `make serve-fast` for a separate Vulkan llama.cpp server with a 131,072-token context. Stop any existing model server first. The native `make serve-500k` target remains available for longer sessions. Both use the same model ID and loopback port. Switching servers discards the prompt cache.
+
+The fast target uses the same main GGUF, adds the [Glimmer 1.5 Q4_K_M assistant](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/blob/main/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf) (1.75 GiB, downloaded and checked on first use), and verifies up to seven proposals per round. It sets greedy sampling and low reasoning effort by default. Speed depends on how many proposals the main model accepts. Reasoning tokens count toward the generation rate and output limit.
+
+Set `LLAMA_SERVER` to a Vulkan llama-server with Glimmer and draft-dflash2 support. The launcher looks in `~/workspace/glimmer-bench/build/bin` and then on PATH. To reproduce the tested build with a local llama.cpp checkout at revision `b344b48b1fd6c54eaaf976d1743f7f0459e5d196` on NixOS, run
+
+```sh
+nix-shell -p cmake ninja vulkan-loader vulkan-headers shaderc pkg-config python3
+cmake -G Ninja -S ~/llama.cpp-qwen4 -B ~/workspace/glimmer-bench/build \
+    -DGGML_VULKAN=ON -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF \
+    -DLLAMA_BUILD_UI=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build ~/workspace/glimmer-bench/build --target llama-server -j12
+```
+
+## Native server context
 
 The limit includes the rendered template, conversation and generated tokens. The API reports the active limit in `GET /v1/models`, accepts JSON bodies up to 16 MiB and clamps generation to the remaining tokens.
 
@@ -31,7 +47,7 @@ Above 131,072 tokens the 13 global layers store signed 8-bit keys and values wit
 
 Prompt processing uses Vulkan cooperative matrices with FP16 inputs and FP32 accumulation. It batches up to 128 tokens through 64K, 32 through 256K and 16 through 512K to bound attention scratch space. The four-token and single-token paths handle short tails. Only the last prompt token needs a vocabulary projection. The server can reuse the prior request's in-memory prefix when the local rings still contain the required keys. Restarting the process discards the cache. A fresh 512K prompt can take hours to ingest. The context setting allocates capacity immediately.
 
-## Chat API
+## Native chat API
 
 The server listens on loopback and has no authentication. Use `HOST`, `PORT` and `CTX` to override the defaults of `127.0.0.1`, `8090` and `32768`.
 
@@ -43,7 +59,7 @@ curl -N http://127.0.0.1:8090/v1/chat/completions \
 
 `GET /v1/models` lists the model. Chat accepts string content and supports streaming, temperature, top_k (1–64), top_p, seed and max_tokens. Generation is greedy by default. The embedded template uses low reasoning effort. With OpenAI function tools, Glimmer can answer directly or return one function call per completion. The client executes the tool and sends its result back with the matching `tool_call_id`. Streaming supports `stream_options.include_usage`. The server accepts `tool_choice` values `auto` and `none`. Forced tools, custom stop sequences, structured output, images and video are unsupported.
 
-## Implementation and verification
+## Native implementation and verification
 
 - The decoder in `crates/glimmer/src/decode.rs` reuses the engine's GGUF, Q4_K matvec, upload and Vulkan command recorder. The CPU decodes one embedding row per token. The 52 dense blocks run on the GPU with Q/K normalization, gated attention, pre/post RMS norms and SwiGLU.
 - Each group of four layers has three local attention layers with interleaved RoPE and a 2,048-token ring, followed by one global layer without RoPE. The engine checks available VRAM and reserves 1 GiB of headroom.

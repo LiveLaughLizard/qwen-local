@@ -305,3 +305,41 @@ fn decode_speed() -> Result<()> {
     );
     Ok(())
 }
+
+// A speculative verifier must at least run the transformer on its whole
+// block. Exclude the vocabulary projection, drafting and sampling to give
+// an optimistic bound for the existing batch kernels, not generation speed.
+#[test]
+#[ignore = "requires AMD_ENGINE_MODEL and an idle GPU"]
+fn verification_cost() -> Result<()> {
+    let m = Model::open(std::env::var("AMD_ENGINE_MODEL")?)?;
+    validate(&m)?;
+    let gpu = Gpu::new()?;
+    let mut d = Decoder::new(&gpu, &m, MAX_CTX)?;
+    gpu.once(|r| {
+        for b in &d.cache {
+            r.fill(b, 0, b.size, 0);
+        }
+        r.barrier();
+    })?;
+    for pos in [256, 15540] {
+        for n in [4, 16] {
+            let block = &([91u32; 16])[..n];
+            for _ in 0..3 {
+                d.submit(block, pos)?;
+            }
+            let start = std::time::Instant::now();
+            for _ in 0..12 {
+                d.submit(block, pos)?;
+            }
+            let secs = start.elapsed().as_secs_f64() / 12.;
+            eprintln!(
+                "pos {pos}, block {n}: {:.2} ms, ideal {:.1} tok/s, 200 tok/s needs {:.2} committed tokens per pass before overhead",
+                1000. * secs,
+                n as f64 / secs,
+                200. * secs
+            );
+        }
+    }
+    Ok(())
+}

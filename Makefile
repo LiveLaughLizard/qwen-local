@@ -5,6 +5,7 @@
 #   make chat PROMPT=...  Generate one answer
 #   make serve            Start the chat API on 127.0.0.1:8090
 #   make serve-500k       Start with 524288 tokens, downloading the GGUF if needed
+#   make serve-fast       Use llama.cpp with DFlash2 and a 128K context
 #   make test             Run CPU tests
 #   make smoke            Run GPU chat and streaming tests on an idle card
 #   make test-512k        Compare 512K GPU attention and batched decoding with references
@@ -18,9 +19,9 @@ export PROMPT ?= What is 2 + 2?
 export MAX_TOKENS ?= 128
 BIN := target/release/glimmer
 
-.PHONY: help build fetch info chat serve serve-temp smoke test test-512k serve-500k serve-512k
+.PHONY: serve-fast help build fetch info chat serve serve-temp smoke test test-512k serve-500k serve-512k
 help:
-	@sed -n '1,10s/^# //p' Makefile
+	@sed -n '1,11s/^# //p' Makefile
 
 build:
 	cargo build --locked --release -p glimmer
@@ -33,6 +34,9 @@ info: build
 
 chat: build
 	$(BIN) chat "$$PROMPT" "$$MAX_TOKENS"
+
+serve-fast:
+	@exec bash tools/glimmer-fast.sh
 
 serve-512k: serve-500k
 
