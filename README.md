@@ -19,11 +19,11 @@ See [RX 7900 XT speed measurements](bench/GLIMMER-SPEED.md) for draft settings, 
 
 Run `make serve-fast` for a separate Vulkan llama.cpp server with a 131,072-token context. Stop any existing model server first. The native `make serve-500k` target remains available for longer sessions. Both use the same model ID and loopback port. Switching servers discards the prompt cache.
 
-The fast target uses the same main GGUF, adds the [Glimmer 1.5 Q4_K_M assistant](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/blob/main/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf) (1.75 GiB, downloaded and checked on first use), and verifies up to seven proposals per round. It sets greedy sampling and low reasoning effort by default. Speed depends on how many proposals the main model accepts. Reasoning tokens count toward the generation rate and output limit.
+The fast target uses the same main GGUF, adds the [Glimmer 1.5 Q4_K_M assistant](https://huggingface.co/unsloth/Muse-Glimmer-1.5-30B-GGUF/blob/main/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf) (1.75 GiB, downloaded and checked on first use), and uses seven DFlash2 proposals per round for new text. It sets greedy sampling and low reasoning effort by default. Speed depends on how many proposals the main model accepts. Reasoning tokens count toward the generation rate and output limit.
 
-The fast server processes prompts in batches of up to 1,024 tokens, keeps the draft microbatch at 128 and enables GPU sampling. This uses more VRAM than the original 128-token prompt batch. The 131,072-token context and seven-proposal limit are unchanged.
+The fast server processes prompts in batches of up to 1,024 tokens, keeps the draft microbatch at 128 and enables GPU sampling. This uses more VRAM than the original 128-token prompt batch. The local build also checks for a matching 16-token sequence earlier in the prompt or conversation. When it finds one with enough following text, it proposes up to 127 tokens from that span. The main model verifies them before sending them to the client. This helps when editing files with long unchanged sections.
 
-For faster reuse after edits inside a long system message, build the patched server once. The build reads commit `b344b48b1fd6c54eaaf976d1743f7f0459e5d196` from `~/llama.cpp-qwen4`. Set `LLAMA_SRC` to use another local llama.cpp checkout containing that commit. The build exports a clean copy under `target/glimmer-fast` and leaves your checkout untouched.
+Build the patched server once for prompt reuse, faster file edits and minimal effort. The build reads commit `b344b48b1fd6c54eaaf976d1743f7f0459e5d196` from `~/llama.cpp-qwen4`. Set `LLAMA_SRC` to use another local llama.cpp checkout containing that commit. The build exports a clean copy under `target/glimmer-fast` and leaves your checkout untouched.
 
 ```sh
 nix-shell

@@ -253,3 +253,27 @@ A longer minimal run with `--complete --stream` measured 115.1 tok/s over
 normally. Rust reached the 2,048-token limit. With `--padding 21500`, a
 separate Python run evaluated 21,671 prompt tokens in 27.72 seconds and
 decoded at 104.5 tok/s.
+
+## Full-file edits
+
+Run `python3 tools/glimmer-speed.py --stream --effort minimal --edits` to
+check two synthetic 56-row TypeScript files. One needs a single field
+updated and the other needs four updates spread across the file. The test
+requires a normal stop and compares the entire response after stripping
+outer whitespace. The edits are separate from the four-task average.
+
+The local build tries llama.cpp's ngram-simple lookup before DFlash2.
+It matches 16 tokens and proposes up to 127 continuation tokens. The target
+checks every proposal. The following runs used a cold prompt for each edit.
+
+| Maximum copied tokens | One change | Four changes | End-to-end seconds | Four-task tok/s |
+|---|---:|---:|---:|---:|
+| Disabled | 191 tok/s | 195 tok/s | 8.84 / 8.80 | 108.0 |
+| 63 | 395 tok/s | 363 tok/s | 5.33 / 5.69 | 106.8 |
+| 127 | 469 tok/s | 415 tok/s | 4.91 / 5.27 | 105.9 |
+
+All six files matched. The two edits combined reached 440 tok/s at 127
+tokens. The time to first visible text stayed around 2.4 seconds. A match
+whose continuation differs from the desired answer can waste verification
+work. On the deployed build, both edits, all 18 short answer checks, five
+prompt reuse checks and the simulated tool exchange passed.

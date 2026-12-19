@@ -2,12 +2,17 @@
 # Separate llama.cpp backend for Glimmer's DFlash2 assistant.
 set -euo pipefail
 options=()
+spec=draft-dflash2
 if [[ -n ${LLAMA_SERVER:-} ]]; then
     server=$LLAMA_SERVER
 elif [[ -x target/glimmer-fast/bin/llama-server ]]; then
     server=target/glimmer-fast/bin/llama-server
     # llama.cpp requires distance > min-step. Space full batches by 2,048 tokens.
     options=(--checkpoint-min-step 2047)
+    # On long matches, let the target verify a copied span in one batch.
+    # Fall back to seven DFlash2 proposals for new text.
+    spec=ngram-simple,draft-dflash2
+    options+=(--spec-ngram-simple-size-n 16 --spec-ngram-simple-size-m 127)
 elif [[ -x $HOME/workspace/glimmer-bench/build/bin/llama-server ]]; then
     server="$HOME/workspace/glimmer-bench/build/bin/llama-server"
 else
@@ -34,5 +39,5 @@ exec "$server" "${options[@]}" -m "$AMD_ENGINE_MODEL" -md "$draft" --alias Muse-
     --host "$HOST" --port "$PORT" --no-webui --no-warmup \
     -c 131072 -np 1 -ngl 99 -fa on -ctk q8_0 -ctv q8_0 -b 1024 -ub 1024 \
     --spec-draft-n-ubatch 128 \
-    --spec-type draft-dflash2 --spec-draft-n-max 7 --spec-draft-p-min 0 \
+    --spec-type "$spec" --spec-draft-n-max 7 --spec-draft-p-min 0 \
     --spec-draft-ngl 99 -ctkd q8_0 -ctvd q8_0 --reasoning-effort low --temp 0 --backend-sampling
