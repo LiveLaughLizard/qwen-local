@@ -1,4 +1,4 @@
-//! Chat template rendering for Qwen4-35B-A3B (the Jinja template embedded in the GGUF).
+//! Embedded GGUF chat templates for Qwen4 and Muse Glimmer 1.5.
 //!
 //! Request → template variables follow llama-server (`tools/server/server-common.cpp`):
 //! `reasoning_effort` "off"/"none" → `enable_thinking = false`; "low"/"high"/"xhigh" → `enable_thinking = true`
@@ -250,4 +250,23 @@ pub fn normalize_messages(messages: &Json) -> Json {
             })
             .collect(),
     )
+}
+
+impl ChatTemplate {
+    /// Glimmer uses a BOS token and explicit assistant recipients. Direct text
+    /// mode selects the user recipient before sampling the first content token.
+    pub fn glimmer_text(&self, messages: &Json, bos: &str) -> Result<String, String> {
+        let chat = self.env.get_template("chat").map_err(|e| e.to_string())?;
+        let mut prompt = chat
+            .render(minijinja::context! {
+                messages => messages, bos_token => bos,
+                add_generation_prompt => true, reasoning_effort => "low"
+            })
+            .map_err(|e| e.to_string())?;
+        if !prompt.ends_with("<|start|>assistant") {
+            return Err("incompatible Glimmer chat template".into());
+        }
+        prompt.push_str(" to=user<|message|>");
+        Ok(prompt)
+    }
 }

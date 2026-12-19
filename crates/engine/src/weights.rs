@@ -57,8 +57,11 @@ pub fn plan(model: &Model) -> Plan {
 /// depends on where a weight lives: the 1 GiB window is shared with the desktop and can be full).
 pub fn plan_with(model: &Model, bar: bool) -> Plan {
     let ts = model.tensors();
+    // Glimmer decodes one embedding row on the CPU. Keep the 722 MiB table mapped.
+    let host_embedding = model.kv_str("general.architecture").ok() == Some("muse-glimmer");
     let mut order: Vec<usize> = (0..ts.len())
         .filter(|&i| ts[i].shard == 0 && !HOST_ONLY.contains(&ts[i].name.as_str()))
+        .filter(|&i| !host_embedding || ts[i].name != "token_embd.weight")
         .collect();
     order.sort_by_key(|&i| ts[i].offset);
     let mut arenas: Vec<(Heap, u64)> = Vec::new();

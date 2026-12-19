@@ -1,4 +1,4 @@
-//! Tokenizer for Qwen4-35B-A3B: GGUF `tokenizer.ggml.model = gpt2`, `pre = qwen4`.
+//! Byte-level BPE for Qwen4 and Muse Glimmer (Inkling2).
 //!
 //! Port of llama.cpp's behaviour (MIT): `unicode_regex_split_custom_qwen35` (src/unicode.cpp) for the
 //! pre-tokenizer, `llm_tokenizer_bpe_session::tokenize` (src/llama-vocab.cpp) for the merges, with
@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 
 mod bpe;
+mod inkling;
 mod unicode_data;
 
 const UNDEFINED: u16 = 0x0001;
@@ -189,6 +190,7 @@ pub enum TokenType {
 }
 
 pub struct Tokenizer {
+    inkling: bool,
     pub tokens: Vec<String>,
     pub types: Vec<TokenType>,
     token_to_id: HashMap<String, u32>,
@@ -204,9 +206,12 @@ pub struct Tokenizer {
 impl Tokenizer {
     pub fn from_gguf(m: &gguf::Model) -> Result<Tokenizer, String> {
         if m.kv_str("tokenizer.ggml.model").ok() != Some("gpt2")
-            || m.kv_str("tokenizer.ggml.pre").ok() != Some("qwen4")
+            || !matches!(
+                m.kv_str("tokenizer.ggml.pre").ok(),
+                Some("qwen4" | "inkling2")
+            )
         {
-            return Err("tokenizer must be gpt2 / qwen4".into());
+            return Err("tokenizer must be gpt2 with qwen4 or inkling2".into());
         }
         let arr = |k: &str| {
             m.kv(k)
@@ -261,6 +266,7 @@ impl Tokenizer {
             .map(|(b, &c)| (c, b as u8))
             .collect();
         Ok(Tokenizer {
+            inkling: m.kv_str("tokenizer.ggml.pre").ok() == Some("inkling2"),
             tokens,
             types,
             token_to_id,
@@ -320,6 +326,13 @@ impl Tokenizer {
     }
 
     fn encode_fragment(&self, s: &str, out: &mut Vec<u32>) {
+        if self.inkling {
+            for piece in inkling::inkling_pieces(s) {
+                let enc: String = piece.bytes().map(|b| self.byte_enc[b as usize]).collect();
+                self.bpe_word(&enc, out);
+            }
+            return;
+        }
         let chars: Vec<char> = s.chars().collect();
         let cpts: Vec<u32> = chars.iter().map(|&c| c as u32).collect();
         for (a, b) in split_qwen35(&cpts) {

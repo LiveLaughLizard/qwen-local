@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+default-members = ["crates/glimmer"]
 exclude = ["spike"]
 
 [workspace.package]

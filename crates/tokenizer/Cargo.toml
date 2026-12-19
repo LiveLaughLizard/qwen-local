@@ -1,12 +1,13 @@
 [package]
 name = "tokenizer"
-description = "Byte-level BPE tokenizer with the qwen4 pre-tokenizer, identical to llama.cpp"
+description = "Byte-level BPE tokenizer for Qwen4 and Muse Glimmer Inkling2"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+regex = "1"
 gguf = { path = "../gguf" }
 
 [lints]

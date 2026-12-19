@@ -1,0 +1,45 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// Eight waves per query head, online softmax per stripe, then merge.
+layout(local_size_x=256) in;
+layout(push_constant,scalar) uniform P {
+    F32Buf q; F32Buf gate; F32Buf outp; F16Buf cache; U32Buf pos;
+    uint capacity; uint pad;
+} p;
+shared vec4 partial[256];
+shared vec2 stats[8];
+void main(){
+    uint h=gl_WorkGroupID.x, lane=gl_SubgroupInvocationID, wave=gl_SubgroupID;
+    uint d=h*128+4*lane;
+    vec4 q,acc=vec4(0);
+    for(uint j=0;j<4;j++) q[j]=p.q.v[d+j];
+    uint end=p.pos.v[0]+1;
+    float hi=-1e30,den=0;
+    for(uint t=end-min(end,p.capacity)+wave;t<end;t+=8){
+        uint off=(t%p.capacity)*512+(h/16)*128+4*lane;
+        vec4 k,v;
+        for(uint j=0;j<4;j++){
+            k[j]=float(p.cache.v[off+j]);
+            v[j]=float(p.cache.v[off+j+256]);
+        }
+        float s=subgroupAdd(dot(q,k))*inversesqrt(128.0);
+        float m=max(hi,s),a=exp(hi-m),b=exp(s-m);
+        acc=acc*a+b*v;
+        den=den*a+b;
+        hi=m;
+    }
+    partial[wave*32+lane]=acc;
+    if(lane==0) stats[wave]=vec2(hi,den);
+    barrier();
+    if(wave==0){
+        for(uint i=1;i<8;i++) hi=max(hi,stats[i].x);
+        acc=vec4(0); den=0;
+        for(uint i=0;i<8;i++){
+            float a=exp(stats[i].x-hi);
+            acc+=a*partial[i*32+lane];
+            den+=a*stats[i].y;
+        }
+        for(uint j=0;j<4;j++) p.outp.v[d+j]=acc[j]/den/(1.0+exp(-p.gate.v[d+j]));
+    }
+}

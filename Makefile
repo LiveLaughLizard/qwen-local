@@ -1,47 +1,46 @@
-# Start the server (run inside `nix-shell`, which provides make, Rust and the Vulkan loader):
-#
-#   make serve-256k     262144 context: K/V history ~3 GiB in host RAM
-#   make serve-512k     524288 context: K/V history ~6 GiB in host RAM
-#   make serve-128k     131072 context: everything on the card
-#   make build          build the server and CLI
-#
-# Overrides: make serve-256k PORT=8091 MODEL=/path/to/shard-00001.gguf HOST=127.0.0.1
-# The server has no authentication and listens on all interfaces: HOST=127.0.0.1 keeps it local. Stop it with Ctrl+C.
+# Muse Glimmer 1.5 on the Radeon RX 7900 XT
+#   make build            Build the native Vulkan engine
+#   make fetch            Download and verify the GGUF (14.61 GiB)
+#   make info             Check the model and chat template without using the GPU
+#   make chat PROMPT=...  Generate one answer
+#   make serve            Start the chat API on 127.0.0.1:8090
+#   make serve-temp       Download into /dev/shm for this session only
+#   make test             Run CPU tests
+#   make smoke            Run GPU chat and streaming tests on an idle card
 
-PORT  ?= 8090
-HOST  ?= 0.0.0.0
-MODEL ?=
-SERVER := target/release/amd-engine-server
-# the model path, when given (the server defaults to ~/models/qwen4-gsq/…IQ3_XXS-abliterated-00001-of-00002.gguf;
-# the original is …GSQ-RCO-IQ3_XXS-00001-of-00002.gguf in the same folder)
-RUN_ENV := $(if $(MODEL),AMD_ENGINE_MODEL=$(MODEL),)
+MODEL ?= $(HOME)/models/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf
+export AMD_ENGINE_MODEL ?= $(MODEL)
+export CTX ?= 32768
+export HOST ?= 127.0.0.1
+export PORT ?= 8090
+export PROMPT ?= What is 2 + 2?
+export MAX_TOKENS ?= 128
+BIN := target/release/glimmer
 
-.PHONY: help build serve serve-128k serve-256k serve-512k check-env
-
+.PHONY: help build fetch info chat serve serve-temp smoke test
 help:
-	@sed -n '1,10p' Makefile | sed 's/^# \{0,1\}//'
+	@sed -n '1,9s/^# //p' Makefile
 
 build:
-	cargo build --release -p server -p cli
+	cargo build --locked --release -p glimmer
 
-# warns (does not stop) when the n-gram table cannot be locked in RAM or the card is not idle
-check-env:
-	@if [ "$$(ulimit -l)" != "unlimited" ]; then \
-	  echo "warning: ulimit -l is $$(ulimit -l) KiB: the 10.7 GiB n-gram table cannot be locked in RAM;"; \
-	  echo "         decode can fall to ~70 tok/s under memory pressure (log out and in after the PAM change)"; \
-	fi
-	@used=$$(cat /sys/class/drm/card1/device/mem_info_vram_used 2>/dev/null || echo 0); \
-	if [ "$$used" -gt 3000000000 ]; then \
-	  echo "warning: $$((used / 1048576)) MiB of VRAM already in use: is another server running?"; \
-	fi
+fetch:
+	bash tools/glimmer-model.sh fetch
 
-serve: serve-256k
+info: build
+	$(BIN) info
 
-serve-128k: build check-env
-	exec env $(RUN_ENV) $(SERVER) --host $(HOST) --port $(PORT) --ctx 131072
+chat: build
+	$(BIN) chat "$$PROMPT" "$$MAX_TOKENS"
 
-serve-256k: build check-env
-	exec env $(RUN_ENV) $(SERVER) --host $(HOST) --port $(PORT) --ctx 262144
+serve: build
+	exec $(BIN) serve
 
-serve-512k: build check-env
-	exec env $(RUN_ENV) $(SERVER) --host $(HOST) --port $(PORT) --ctx 524288
+serve-temp: build
+	bash tools/glimmer-model.sh serve-temp
+
+test:
+	cargo test --locked -p glimmer -p tokenizer -p template --lib --bins
+
+smoke: build
+	bash tools/glimmer-smoke.sh

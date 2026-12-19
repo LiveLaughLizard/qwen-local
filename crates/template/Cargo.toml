@@ -1,6 +1,6 @@
 [package]
 name = "template"
-description = "Renders the GGUF-embedded Qwen4 chat template exactly like llama-server"
+description = "Embedded GGUF chat templates for Qwen4 and Muse Glimmer"
 edition.workspace = true
 version.workspace = true
 license.workspace = true

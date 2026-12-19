@@ -1,0 +1,38 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+// 32 query heads followed by two KV heads. Only local layers use RoPE.
+layout(local_size_x=32) in;
+layout(push_constant,scalar) uniform P {
+    F32Buf q; F32Buf k; F32Buf v; F32Buf qw; F32Buf kw;
+    F16Buf cache; U32Buf pos; uint capacity; uint local_layer;
+} p;
+void main(){
+    uint h=gl_WorkGroupID.x, lane=gl_LocalInvocationIndex;
+    bool key=h>=32;
+    uint base=(h%32)*128;
+    F32Buf src=p.q, w=p.qw;
+    if(key){src=p.k; w=p.kw;}
+    vec4 x;
+    for(uint j=0;j<4;j++) x[j]=src.v[base+4*lane+j];
+    x*=inversesqrt(subgroupAdd(dot(x,x))/128.0+1e-5);
+    for(uint j=0;j<4;j++) x[j]*=w.v[4*lane+j];
+    uint pos=p.pos.v[0];
+    for(uint j=0;j<4;j+=2){
+        uint d=4*lane+j, i=base+d;
+        vec2 r=vec2(x[j],x[j+1]);
+        if(p.local_layer!=0){
+            float a=float(pos)*pow(500000.0,-float(d)/128.0);
+            r=cos(a)*r+sin(a)*vec2(-r.y,r.x);
+        }
+        if(key){
+            uint off=(pos%p.capacity)*512+i;
+            p.cache.v[off]=float16_t(r.x);
+            p.cache.v[off+1]=float16_t(r.y);
+            p.cache.v[off+256]=float16_t(p.v.v[i]);
+            p.cache.v[off+257]=float16_t(p.v.v[i+1]);
+        }else{
+            p.q.v[i]=r.x; p.q.v[i+1]=r.y;
+        }
+    }
+}
