@@ -30,7 +30,33 @@ static llama_tokens propose(const llama_tokens & source, const llama_tokens & ed
     return draft_repeated_edit(history, edited.at(at - 1), cap);
 }
 
+static void test_sparse_changes() {
+    llama_tokens source(512);
+    for (size_t i = 0; i < source.size(); ++i) source[i] = i;
+    for (int add = 0; add <= 6; ++add) {
+        for (int del = 0; del <= 6; ++del) {
+            if (add + del == 0) continue;
+            auto edited = source;
+            edited.erase(edited.begin() + 80, edited.begin() + 80 + del);
+            edited.insert(edited.begin() + 80, add, -2);
+            for (int suffix : {5, 6, 15, 31, 32}) {
+                const size_t at = 80 + add + suffix;
+                auto history = source;
+                history.insert(history.end(), edited.begin(), edited.begin() + at - 1);
+                auto draft = draft_after_change(history, edited.at(at - 1), 127);
+                if (suffix < 6 || suffix >= 32) {
+                    assert(draft.empty());
+                } else {
+                    assert(draft.size() == 127);
+                    assert(std::equal(draft.begin(), draft.end(), edited.begin() + at));
+                }
+            }
+        }
+    }
+}
+
 int main() {
+    test_sparse_changes();
     const auto source = rows({}, 0);
     for (const auto & replacement : std::vector<llama_tokens>{{}, {17}, {7, 18}, {19, 20, 21}}) {
         const auto edited = rows(replacement, 48);
@@ -59,5 +85,6 @@ int main() {
         const size_t cap = gen() % 128;
         const auto draft = draft_repeated_edit(history, gen() % alphabet, cap);
         assert(draft.size() <= cap);
+        assert(draft_after_change(history, gen() % alphabet, cap).size() <= cap);
     }
 }

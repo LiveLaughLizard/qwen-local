@@ -308,3 +308,35 @@ a lot of repetition.
 | Add a suffix to a name in 75 rows | 474.7 | 4.63 |
 | Replace a name in 75 rows | 493.1 | 4.35 |
 | Replace with a longer name in 75 rows | 471.1 | 4.80 |
+
+### Getting back in sync after a change
+
+A short edit used to require 32 new matching tokens before exact copying
+could resume. When the repeated-edit check finds nothing, the new fallback
+looks back at the latest 48 tokens. It requires at least six exact tokens
+after the change and an exact match across all the text before it. Up to
+six tokens on either side of the replacement may differ. It proposes the
+original continuation for verification and never applies a speculative
+change directly to the response.
+
+Run the mixed tasks and both edit suites with the following command.
+
+```sh
+python3 tools/glimmer-speed.py --stream --effort minimal --edits --repo-edits
+```
+
+The repository suite sends three local source files to the loopback server.
+It checks the response in memory and never writes or runs the generated code.
+The comparison used the files at commit `8b6e8c6`. Subsequent changes to the
+tests themselves change the input. The three renames were `codename` to
+`project_name`, `successes` to `matches` and `suffix` to `tail_text`.
+
+| Workload | Previous tok/s | With fallback tok/s | Previous wall time | With fallback wall time |
+|---|---:|---:|---:|---:|
+| Three repository edits | 245.0 | 262.2 | 13.92 s | 13.20 s |
+| Five synthetic edits | 448.0 | 470.1 | 24.31 s | 23.57 s |
+
+Each variant ran once and all 16 edited files passed. The four-task rate
+was essentially unchanged at 115.4 and 116.0 tok/s. The three repository edits
+have different lengths and spacing between changes than the synthetic
+examples. All decode rates exclude prompt processing and include reasoning.

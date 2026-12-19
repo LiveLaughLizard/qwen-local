@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/common/glimmer-edit.h
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,115 @@
 +#pragma once
 +
 +#include <algorithm>
@@ -85,16 +85,49 @@
 +    }
 +    return {};
 +}
++
++// Recover a source position after a short change. Require an exact suffix
++// and a longer match before the change. Copy only the unmodified source.
++static llama_tokens draft_after_change(const llama_tokens & tokens, llama_token last, size_t cap) {
++    constexpr size_t window = 48;
++    if (tokens.size() < 2 * window || cap < 32) return {};
++    std::array<llama_token, window> recent;
++    const size_t base = tokens.size() - (window - 1);
++    std::copy(tokens.begin() + base, tokens.end(), recent.begin());
++    recent.back() = last;
++    const size_t earliest = base > 8192 + window + 6 ? base - 8192 : window + 6;
++    unsigned attempts = 0;
++    for (size_t end = base - 32; end >= earliest; --end) {
++        if (tokens[end - 1] != last ||
++            !std::equal(recent.end() - 6, recent.end(), tokens.begin() + end - 6)) continue;
++        if (++attempts > 24) break;
++        size_t suffix = 6;
++        while (suffix < 32 && tokens[end - suffix - 1] == recent[window - suffix - 1]) ++suffix;
++        if (suffix == 32) continue;
++        for (size_t drop = 0; drop <= 6; ++drop) {
++            const auto before = recent.end() - suffix - drop;
++            for (size_t skip = 0; skip <= 6; ++skip) {
++                const auto source = tokens.begin() + end - suffix - skip;
++                if (std::equal(recent.begin(), before, source - (before - recent.begin()))) {
++                    return llama_tokens(tokens.begin() + end, tokens.begin() + end + std::min(cap, base - end));
++                }
++            }
++        }
++    }
++    return {};
++}
 --- a/common/ngram-map.cpp
 +++ b/common/ngram-map.cpp
 @@ -3,2 +3,3 @@
  #include "ngram-map.h"
 +#include "glimmer-edit.h"
 
-@@ -92,3 +93,6 @@
+@@ -92,3 +93,8 @@
      if (match_pos == 0) {
 +        if (n_draft_min == 32 && n_draft_max == 127) {
-+            return draft_repeated_edit(tokens, sampled, n_draft_max);
++            auto edit = draft_repeated_edit(tokens, sampled, n_draft_max);
++            if (!edit.empty()) return edit;
++            return draft_after_change(tokens, sampled, n_draft_max);
 +        }
          return draft_tokens;
      }

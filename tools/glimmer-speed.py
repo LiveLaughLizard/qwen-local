@@ -2,6 +2,7 @@
 import argparse
 import json
 import math
+from pathlib import Path
 import sys
 import time
 import urllib.request
@@ -162,6 +163,24 @@ def query(port, msg, limit, timeout=180, *, stream=False, effort=None, budget=No
     )
 
 
+def repo_edits():
+    root = Path(__file__).resolve().parents[1]
+    for path, old, new in [
+        ("tools/glimmer/test-tools.py", "codename", "project_name"),
+        ("tools/glimmer/test-edits.cpp", "successes", "matches"),
+        ("tools/glimmer-reuse.py", "suffix", "tail_text"),
+    ]:
+        source = (root / path).read_text(encoding="utf-8")
+        if old not in source:
+            raise ValueError(f"Missing {old!r} in {path}")
+        prompt = (
+            f"Rewrite this file exactly, replacing every occurrence of {old} with {new}. "
+            "Preserve indentation, comments and all other text. Only output the complete "
+            "edited file. Do not wrap it in markdown.\n\n" + source
+        )
+        yield path, prompt, source.replace(old, new).strip()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8090)
@@ -187,6 +206,7 @@ def main():
     parser.add_argument("--checks", action="store_true", help="run six exact-answer checks")
     parser.add_argument("--python-checks", action="store_true", help="run 12 Python output checks")
     parser.add_argument("--edits", action="store_true", help="also check five full-file edits")
+    parser.add_argument("--repo-edits", action="store_true", help="also check renames in three local test files")
     args = parser.parse_args()
     options = dict(stream=args.stream, effort=args.effort, budget=args.budget, strength=args.strength,
                    temperature=args.temperature, seed=args.seed)
@@ -246,12 +266,20 @@ def main():
             for i, (expr, answer) in enumerate(PYTHON_CHECKS)
         )
     failures = 0
-    if args.edits:
-        for label, prompt, expected in edit_cases():
-            text, stats = query(args.port, prompt, 2048, **options)
+    for enabled, cases_fn, limit in [(args.edits, edit_cases, 2048), (args.repo_edits, repo_edits, 3072)]:
+        if not enabled:
+            continue
+        count = 0
+        ms = 0.0
+        for label, prompt, expected in cases_fn():
+            text, stats = query(args.port, prompt, limit, **options)
             passed = stats["finish"] == "stop" and text.strip() == expected
             failures += int(not passed)
+            count += stats["predicted_n"] - 1
+            ms += stats["predicted_ms"]
             print(json.dumps(dict(case=label, passed=passed, **stats)), flush=True)
+        if ms:
+            print(f"{cases_fn.__name__} decode rate {1000 * count / ms:.1f} tok/s", file=sys.stderr)
     for label, msg, answer, limit in checks:
         text, stats = query(args.port, msg + " Reply only with the result, without markdown.", limit, **options)
         passed = text.strip().replace(", ", ",") == answer.replace(", ", ",")
