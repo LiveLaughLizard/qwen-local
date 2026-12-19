@@ -745,3 +745,30 @@ tokens. That instruction alone had little effect with the original
 scheduler. The user’s Mage profile is unchanged. These timings apply
 to a repeat read and rename. Fresh requests have no matching file
 history to restore.
+
+## Complete responses with larger verification blocks
+
+[Meta’s deployment measurements](https://research.meta.ai/blog/muse-glimmer-1-5)
+use 16-token verification on the MI300X. I repeated the complete-answer
+test on the XT with the local eight-column shader and an experimental
+16-column build using 32 weights per lane. The latter passed the 24
+CPU comparisons for 9–16 columns. Both runs used the same prompting,
+minimal effort, greedy sampling, Q8_0 KV, 128K context, prompt lookup,
+and an 8,192 token output limit. All four answers stopped normally and
+all six short checks passed on each build. Response lengths differed.
+
+| Workload | 8 generated tok/s | 16 generated tok/s | 8 visible tok/s | 16 visible tok/s |
+|---|---:|---:|---:|---:|
+| Python | 155.1 | 143.9 | 132.1 | 123.6 |
+| Rust | 125.6 | 126.9 | 120.5 | 121.0 |
+| Prose | 79.4 | 55.7 | 70.0 | 49.0 |
+| Repeated edit | 406.5 | 464.4 | 198.3 | 212.9 |
+| Fresh Python and Rust | 131.0 | 130.5 | 122.8 | 121.6 |
+| All three fresh answers | 110.6 | 94.5 | 102.1 | 87.0 |
+| All four | 119.8 | 104.2 | 107.4 | 93.3 |
+
+On the two fresh coding tasks, the wider build yielded 8.18 tokens
+per round at 62.72 ms. The standard build yielded 5.68 at 43.36 ms.
+The wider build would need about 40.9 ms per round to reach 200 tok/s
+at its measured acceptance. Its extra work outweighed the gain across
+the full mix. The default stays at seven proposals plus one target token.
