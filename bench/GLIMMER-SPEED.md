@@ -606,3 +606,32 @@ Each row is a single short run. The last row is available as
 `make serve-fast-256k`. Use `python3 tools/glimmer-speed.py --visible --effort minimal --padding 4096 --checks`
 to repeat the workload. All six checks passed at 256K. These runs don't
 measure speed or retrieval accuracy with a full context.
+
+## Four-bit verifier throughput
+
+Using the pinned Vulkan operator harness on the XT, I timed repeated
+matrix products on synthetic weights with eight activation columns.
+The dimensions match Glimmer's feed-forward layers. Each timing is
+microseconds per operation, with a smaller number indicating less time.
+
+| Format | 19,968 × 6,656 | 6,656 × 19,968 |
+|---|---:|---:|
+| Q4_K (installed) | 119.95 | 114.49 |
+| Q4_0 | 143.43 | 140.29 |
+| Q4_1 | 147.36 | 145.06 |
+| IQ4_NL | 192.82 | 190.39 |
+
+To reproduce, restrict `make_test_cases_perf()` in the exported
+`tests/test-backend-ops.cpp` to the two full-sized cases from
+`tools/glimmer/test-q4k.sh` for each listed weight type and run
+the harness with `perf -b Vulkan0 -o MUL_MAT`. These are isolated
+timings. They don't evaluate model quality or predict end-to-end
+throughput. The server continues to use the original GGUF.
+
+At 4.55 generated tokens per round, 200 tok/s requires 22.75 ms.
+One 14.92 GB read takes about 18.65 ms at peak bandwidth, leaving
+4.1 ms for everything else. A separate instrumented run at eight
+columns spent about 6 ms in the draft graph alone. Timings vary
+with profiling overhead, but improving verification alone would
+leave very little margin. More accepted tokens per round are
+especially important for fresh prose and code.
