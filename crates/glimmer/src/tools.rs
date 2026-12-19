@@ -28,6 +28,53 @@ pub fn definitions(v: &Value) -> Result<Value> {
     Ok(template::normalize_tools(&v["tools"]))
 }
 
+// Limit only the recipient header. The model can select a channel or a
+// declared function, but cannot spend a turn inventing an unavailable tool.
+pub struct Headers {
+    paths: Vec<Vec<u32>>,
+    prefix: Vec<u32>,
+    active: bool,
+}
+
+impl Headers {
+    pub fn new(defs: &Value, tok: &tokenizer::Tokenizer) -> Self {
+        let mut paths = Vec::new();
+        if let Some(tools) = defs.as_array() {
+            let names = tools.iter().filter_map(|t| t["function"]["name"].as_str());
+            for name in ["user", "self", "commentary"].into_iter().chain(names) {
+                paths.push(tok.encode(&format!(" to={name}<|message|>"), true));
+            }
+        }
+        Self {
+            active: !paths.is_empty(),
+            paths,
+            prefix: Vec::new(),
+        }
+    }
+    pub fn restart(&mut self) {
+        self.prefix.clear();
+        self.active = !self.paths.is_empty();
+    }
+    pub fn sample(&mut self, logits: &[f32], params: &engine::sample::SampleParams) -> u32 {
+        if !self.active {
+            return engine::sample::reference(logits, params).token;
+        }
+        let mut choices: Vec<_> = self
+            .paths
+            .iter()
+            .filter(|p| p.starts_with(&self.prefix))
+            .filter_map(|p| p.get(self.prefix.len()).copied())
+            .collect();
+        choices.sort_unstable();
+        choices.dedup();
+        let scores: Vec<_> = choices.iter().map(|&id| logits[id as usize]).collect();
+        let id = choices[engine::sample::reference(&scores, params).token as usize];
+        self.prefix.push(id);
+        self.active = !self.paths.contains(&self.prefix);
+        id
+    }
+}
+
 enum Channel {
     Header(String),
     Private,
@@ -167,6 +214,20 @@ fn arguments(name: &str, body: &str, properties: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn header_restricts_only_recipient() {
+        let mut h = Headers {
+            paths: vec![vec![1, 2, 0], vec![1, 3, 0]],
+            prefix: vec![],
+            active: true,
+        };
+        let scores = [0., 1., 2., 3., 100.];
+        let params = engine::sample::SampleParams::greedy();
+        let ids: Vec<_> = (0..4).map(|_| h.sample(&scores, &params)).collect();
+        assert_eq!(ids, [1, 3, 0, 4]);
+        h.restart();
+        assert_eq!(h.sample(&scores, &params), 1);
+    }
     #[test]
     fn rejects_incomplete_or_misdirected_calls() {
         assert!(arguments("read",r#"<atem:function_calls><atem:invoke name="write"></atem:invoke></atem:function_calls>"#,&Value::Null).is_err());

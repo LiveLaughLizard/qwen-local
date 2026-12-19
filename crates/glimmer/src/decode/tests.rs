@@ -176,3 +176,85 @@ fn prompt_512k() -> Result<()> {
     assert_eq!(crate::Request::new(ids, 32, MAX_CTX)?.max, 1);
     Ok(())
 }
+
+fn log_probs(logits: &[f32]) -> Vec<f64> {
+    let z = logits.iter().map(|&x| (x as f64).exp()).sum::<f64>().ln();
+    logits.iter().map(|&x| x as f64 - z).collect()
+}
+
+#[test]
+#[ignore = "uses the whole GPU and AMD_ENGINE_MODEL"]
+fn prefill_parity() -> Result<()> {
+    let m = Model::open(std::env::var("AMD_ENGINE_MODEL")?)?;
+    validate(&m)?;
+    let gpu = Gpu::new()?;
+    let mut d = Decoder::new(&gpu, &m, MAX_CTX)?;
+    let chat = crate::Chat::new(&m)?;
+    let mut kl = 0.;
+    let mut samples = 0;
+    for (n, prompt) in [
+        (
+            128,
+            "What is the capital of France? Answer with just the city name.",
+        ),
+        (
+            32,
+            "Write a Rust function that finds the maximum of a slice of integers.",
+        ),
+        (16, "List three large cities in Japan."),
+    ] {
+        let ids = chat.prompt(&serde_json::json!([{"role":"user","content":prompt}]))?;
+        let mut run = |batch: usize| -> Result<Vec<Vec<f64>>> {
+            let start = std::time::Instant::now();
+            let data = &ids[..ids.len() - 1];
+            let mut pos = 0;
+            while pos < data.len() {
+                let left = data.len() - pos;
+                let size = if left >= batch {
+                    batch
+                } else if left >= 4 {
+                    4
+                } else {
+                    1
+                };
+                d.submit(&data[pos..pos + size], pos as u32)?;
+                pos += size;
+            }
+            eprintln!(
+                "batch {batch}, {pos} tokens: {:.1} tok/s",
+                pos as f64 / start.elapsed().as_secs_f64()
+            );
+            let mut out = Vec::new();
+            for (i, token) in std::iter::once(*ids.last().unwrap())
+                .chain([17, 81, 293])
+                .enumerate()
+            {
+                out.push(log_probs(&d.step(token, (pos + i) as u32, true)?));
+            }
+            Ok(out)
+        };
+        let baseline = run(4)?;
+        let fast = run(n)?;
+        for (a, b) in baseline.iter().zip(&fast) {
+            let delta = a.iter().zip(b).map(|(x, y)| x.exp() * (x - y)).sum::<f64>();
+            eprintln!("batch {n}, KL {delta:.6}");
+            kl += delta;
+            samples += 1;
+        }
+    }
+    let mean = kl / samples as f64;
+    eprintln!("mean KL {mean:.6}");
+    assert!(mean < 0.016);
+    let start = std::time::Instant::now();
+    let prompt = chat.tok.encode(&" hello".repeat(4224), false);
+    for (i, batch) in prompt.chunks_exact(128).enumerate() {
+        d.submit(batch, (i * 128) as u32)?;
+    }
+    eprintln!(
+        "4224 tokens elapsed {:?}, {:.1} tok/s",
+        start.elapsed(),
+        4224. / start.elapsed().as_secs_f64()
+    );
+    d.step(91, 4224, true)?;
+    Ok(())
+}

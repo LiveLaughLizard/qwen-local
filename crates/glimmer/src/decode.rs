@@ -1,5 +1,8 @@
 //! Single-token and batched Vulkan graphs for the Unsloth Muse Glimmer 1.5 UD-Q4_K_XL file.
+mod dense;
 use crate::Result;
+pub use dense::batch_for;
+use dense::{BATCHES, Dense, MAX_BATCH};
 use engine::{matvec::MvArgs, weights};
 use gguf::{GgmlType, Model};
 use gpu::{Args, Buffer, Commands, Gpu, Heap, Kernel, kernels};
@@ -18,7 +21,7 @@ pub const BATCH: usize = 4;
 // enough old keys to rewind that suffix without reprocessing its system prompt.
 pub const REWIND: usize = 512;
 const _: () = assert!(REWIND >= BATCH);
-const SCRATCH: u64 = 12 << 20;
+const SCRATCH: u64 = 80 << 20;
 pub fn q8(ctx: u32) -> bool {
     ctx > 131072
 }
@@ -139,6 +142,8 @@ pub struct Decoder<'a> {
     ctx: u32,
     graph: Commands<'a>,
     prefill: Commands<'a>,
+    large: Vec<Commands<'a>>,
+    dense: Option<Dense>,
     cache: Vec<Buffer>,
     io: Vec<Buffer>,
     scale: f32,
@@ -168,11 +173,12 @@ impl<'a> Decoder<'a> {
             .map(|i| gpu.buffer(Heap::Device, layer_bytes(i, ctx)))
             .collect::<gpu::Result<Vec<_>>>()?;
         let mut arena = gpu.arena(Heap::Device, SCRATCH)?;
-        let parts = arena.alloc(BATCH as u64 * 32 * 128 * 130 * 4)?.addr;
-        let input = gpu.buffer(Heap::Host, WIDTH * 4 * BATCH as u64 + 4)?;
+        let parts = arena.alloc(dense::PART_BYTES)?.addr;
+        let dense = Dense::new(gpu, &mut arena)?;
+        let input = gpu.buffer(Heap::Host, WIDTH * 4 * MAX_BATCH as u64 + 4)?;
         let logits = gpu.buffer(Heap::Host, VOCAB * 4)?;
-        let pos = input.addr + WIDTH * 4 * BATCH as u64;
-        let mut alloc = |n| arena.alloc(n * 4u64 * BATCH as u64).map(|s| s.addr);
+        let pos = input.addr + WIDTH * 4 * MAX_BATCH as u64;
+        let mut alloc = |n| arena.alloc(n * 4u64 * MAX_BATCH as u64).map(|s| s.addr);
         let x = alloc(WIDTH)?;
         let tmp = alloc(WIDTH)?;
         let proj = alloc(WIDTH)?;
@@ -208,6 +214,10 @@ impl<'a> Decoder<'a> {
             };
             let mv = |r: &mut gpu::Recorder, name: &str, src, dst| {
                 let t = weights.get(name).unwrap();
+                if batch > BATCH as u32 {
+                    dense.record(r, t, batch, src, dst);
+                    return;
+                }
                 let cols = t.dims[0] as u32;
                 let rows = t.dims[1] as u32;
                 // Glimmer has 104 or 312 units per row. The shader handles tails.
@@ -265,7 +275,7 @@ impl<'a> Decoder<'a> {
                     ),
                 );
                 r.barrier();
-                let tiles = size.div_ceil(4096);
+                let tiles = size.div_ceil(4096).min(dense::tiles(batch as usize) as u32);
                 let attn = Push([q, gate, up, kv, pos, parts], size, mode);
                 r.dispatch(&pipes[3], [32, batch, tiles], &attn);
                 r.barrier();
@@ -297,7 +307,13 @@ impl<'a> Decoder<'a> {
         };
         let graph = record(1)?;
         let prefill = record(BATCH as u32)?;
+        let large = BATCHES
+            .iter()
+            .map(|&n| record(n as u32))
+            .collect::<gpu::Result<Vec<_>>>()?;
         Ok(Self {
+            large,
+            dense: Some(dense),
             gpu,
             model: m,
             ctx,
@@ -330,12 +346,22 @@ impl<'a> Decoder<'a> {
             .collect())
     }
     pub fn submit(&mut self, ids: &[u32], pos: u32) -> Result<()> {
-        if !matches!(ids.len(), 1 | BATCH)
-            || pos as usize + ids.len() > self.ctx as usize
+        if pos as usize + ids.len() > self.ctx as usize
+            || !dense::fits(ids.len().max(1), pos as usize + ids.len())
             || ids.iter().any(|&id| id as u64 >= VOCAB)
         {
             return Err("invalid batch or position".into());
         }
+        let graph = match ids.len() {
+            1 => &self.graph,
+            BATCH => &self.prefill,
+            n => {
+                &self.large[BATCHES
+                    .iter()
+                    .position(|&b| b == n)
+                    .ok_or("unsupported batch")?]
+            }
+        };
         let t = self.model.tensor("token_embd.weight").unwrap();
         // Coherent mapped input. The previous submit has completed its fence.
         unsafe {
@@ -349,19 +375,16 @@ impl<'a> Decoder<'a> {
                     std::slice::from_raw_parts_mut(dst, WIDTH as usize),
                 );
             }
-            ptr.add(WIDTH as usize * BATCH).cast::<u32>().write(pos);
+            ptr.add(WIDTH as usize * MAX_BATCH).cast::<u32>().write(pos);
         }
-        self.gpu.run(if ids.len() == 1 {
-            &self.graph
-        } else {
-            &self.prefill
-        })?;
+        self.gpu.run(graph)?;
         Ok(())
     }
 }
 
 impl Drop for Decoder<'_> {
     fn drop(&mut self) {
+        self.dense.take().unwrap().free(self.gpu);
         for k in self.kernels.drain(..) {
             self.gpu.destroy_kernel(k)
         }

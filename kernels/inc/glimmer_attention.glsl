@@ -4,10 +4,9 @@ layout(push_constant,scalar) uniform P {
     F32Buf parts; uint capacity; uint mode;
 } p;
 const uint TILE=4096;
-const uint MAX_PARTS=128;
 // Each split holds 128 unnormalized values, maximum score and denominator.
 uint part_offset(uint col,uint h,uint split){
-    return ((col*32+h)*MAX_PARTS+split)*130;
+    return ((split*gl_NumWorkGroups.y+col)*32+h)*130;
 }
 void gated(uint col,uint d,vec4 result){
     for(uint j=0;j<4;j++)

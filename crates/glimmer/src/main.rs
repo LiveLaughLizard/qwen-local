@@ -122,7 +122,7 @@ fn main() -> Result<()> {
 }
 
 mod api;
-use engine::sample::{self, Mt19937, SampleParams};
+use engine::sample::{Mt19937, SampleParams};
 struct Request {
     ids: Vec<u32>,
     max: usize,
@@ -173,22 +173,42 @@ fn generate(
 ) -> Result<(usize, &'static str, Option<Value>)> {
     let mut rng = Mt19937::new(req.seed);
     let mut logits = Vec::new();
+    let started = std::time::Instant::now();
     history.truncate(reusable(history, &req.ids));
+    let cached = history.len();
+    let mut progress = started;
+    eprintln!("prompt: {} tokens, {cached} cached", req.ids.len());
     while history.len() < req.ids.len() {
         if cancelled() {
             return Err("cancelled".into());
         }
         let pos = history.len();
         let rest = &req.ids[pos..];
-        if rest.len() > decode::BATCH {
-            d.submit(&rest[..decode::BATCH], pos as u32)?;
-            history.extend_from_slice(&rest[..decode::BATCH]);
+        if progress.elapsed().as_secs() >= 5 {
+            eprintln!(
+                "prefill: {pos}/{} tokens, {:.1} tok/s",
+                req.ids.len(),
+                (pos - cached) as f64 / started.elapsed().as_secs_f64()
+            );
+            progress = std::time::Instant::now();
+        }
+        let batch = decode::batch_for(pos, rest.len());
+        if batch > 1 {
+            d.submit(&rest[..batch], pos as u32)?;
+            history.extend_from_slice(&rest[..batch]);
         } else {
             logits = d.step(rest[0], pos as u32, rest.len() == 1)?;
             history.push(rest[0]);
         }
     }
+    let secs = started.elapsed().as_secs_f64();
+    eprintln!(
+        "prefill: {} new tokens in {secs:.2}s ({:.1} tok/s)",
+        history.len() - cached,
+        (history.len() - cached) as f64 / secs
+    );
     let message = chat.tok.token_id("<|message|>");
+    let mut headers = tools::Headers::new(&req.tools, &chat.tok);
     let mut reply = tools::Reply::new(req.tools);
     let mut forced = std::collections::VecDeque::new();
     let mut pending = Vec::new();
@@ -200,7 +220,7 @@ fn generate(
         }
         let id = forced.pop_front().unwrap_or_else(|| {
             req.params.rnd = rng.uniform();
-            sample::reference(&logits, &req.params).token
+            headers.sample(&logits, &req.params)
         });
         count += 1;
         if chat.stop.contains(&id) || Some(id) == message {
@@ -215,6 +235,10 @@ fn generate(
                     "stop"
                 };
                 break;
+            }
+            if chat.tok.tokens[id as usize] == "<|eom|>" {
+                forced.extend(chat.tok.encode("<|start|>assistant", true));
+                headers.restart();
             }
             if Some(id) == message
                 && let Some(prefix) = reply.invocation_prefix()
